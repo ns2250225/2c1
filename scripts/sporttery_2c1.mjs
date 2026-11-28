@@ -220,10 +220,10 @@ function runCalc() {
   if (![2, 3].includes(legs)) die("--legs 只支持 2 或 3");
   const minEv = Number(arg("--min-ev", 0.08));
   // 收缩与硬上限：判断 p 只采信 λ 倍偏离，EV/凯利/仓位一律用采信概率计算
-  const shrink = Number(arg("--shrink", input.shrink ?? 0.5));
+  const shrink = Number(arg("--shrink", input.shrink ?? 0.7));
   if (!Number.isFinite(shrink) || shrink < 0 || shrink > 1)
     die("--shrink 必须在 0~1 之间（1 = 关闭收缩）");
-  const devCapPp = Number(arg("--dev-cap", input.devCapPp ?? 15));
+  const devCapPp = Number(arg("--dev-cap", input.devCapPp ?? 20));
   if (!Number.isFinite(devCapPp) || devCapPp <= 0)
     die("--dev-cap 必须为正数（百分点）");
   const devCap = devCapPp / 100;
@@ -304,8 +304,9 @@ function runCalc() {
       record.rejectReason = `偏离公允概率 ${(dev * 100).toFixed(1)}pp 超过硬上限 ±${devCapPp}pp，拒收`;
       rejected.push({ raw: p, match: m, reason: record.rejectReason });
     } else if (ev <= minEv) {
+      const devNeedPp = Math.max(0, ((pMin - pMkt) / shrink) * 100);
       record.status = "弃盘";
-      record.rejectReason = `采信p后 EV=${pct(ev)} 未过 +${minEv * 100}% 铁线（主张EV=${pct(evClaimed)}，公允 ${pct(pMkt)}，需采信p≥${pct(pMin)}），弃盘`;
+      record.rejectReason = `采信p后 EV=${pct(ev)} 未过 +${minEv * 100}% 铁线（主张EV=${pct(evClaimed)}，公允 ${pct(pMkt)}，需采信p≥${pct(pMin)}，即偏离≥${devNeedPp.toFixed(1)}pp、你主张${(dev * 100).toFixed(1)}pp），弃盘`;
       rejected.push({ raw: p, match: m, reason: record.rejectReason });
     } else if (tier.pct === 0) {
       record.status = "弃盘";
@@ -583,7 +584,7 @@ if (cmd === "fetch") {
   console.log(
     "用法:\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE]\n" +
-      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.5] [--dev-cap 15] [--no-save]\n" +
+      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--dev-cap 20] [--no-save]\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE"
   );
   process.exit(cmd ? 1 : 0);

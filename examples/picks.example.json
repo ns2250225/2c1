@@ -1,7 +1,7 @@
 {
   "bankroll": 4000,
   "legs": 2,
-  "shrink": 0.5,
+  "shrink": 0.7,
   "picks": [
     { "matchNumStr": "周六005", "pool": "hhad", "pick": "h", "prob": 0.50,
       "reason": "贝蒂斯主场让一球2.40高水，隐含41.7%偏低估，主队实力盘口差合理，穿盘概率过半" },
