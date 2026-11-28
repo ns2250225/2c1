@@ -1,0 +1,590 @@
+#!/usr/bin/env node
+// 竞彩足球 2串1 · 正EV + 凯利仓位 工具脚本
+//
+// fetch: 从竞彩网官方 API 抓取指定业务日的可售赛事（固定奖金数据）
+// calc : 按"每场EV>+8%、不同联赛、凯利仓位减半"三条铁律评估候选、生成 2串1 组合
+//
+// 用法:
+//   node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE]
+//   node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08]
+
+import fs from "node:fs";
+
+const API_URL =
+  "https://webapi.sporttery.cn/gateway/uniform/football/getMatchCalculatorV1.qry?channel=c";
+const TZ = "Asia/Shanghai";
+
+// 凯利值 -> 仓位铁律表（源自帖子，脚本取区间中值执行）
+const KELLY_TABLE = [
+  { min: 0.0, max: 0.05, pct: 0.0, label: "不玩" },
+  { min: 0.05, max: 0.08, pct: 0.5, label: "娱乐" },
+  { min: 0.08, max: 0.12, pct: 1.25, label: "常规" },
+  { min: 0.12, max: 0.15, pct: 2.0, label: "好局" },
+  { min: 0.15, max: 0.2, pct: 2.75, label: "优质局" },
+  { min: 0.2, max: Infinity, pct: 3.5, label: "稀有局(一年不到5次)" },
+];
+
+const PCT_CAP_PARLAY = 2.0; // 串关仓位上限 = 稀有局 4% 的一半
+const pct = (x, d = 2) => `${(x * 100).toFixed(d)}%`;
+
+function beijingToday() {
+  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function nowBeijing() {
+  return new Date(Date.now() + 8 * 3600 * 1000)
+    .toISOString()
+    .replace("T", " ")
+    .slice(0, 19);
+}
+
+function num(v) {
+  if (v === undefined || v === null || v === "") return null;
+  const x = Number.parseFloat(v);
+  return Number.isFinite(x) ? x : null;
+}
+
+function arg(name, fallback = undefined) {
+  const i = process.argv.indexOf(name);
+  return i >= 0 && process.argv[i + 1] ? process.argv[i + 1] : fallback;
+}
+
+function hasFlag(name) {
+  return process.argv.includes(name);
+}
+
+function die(msg) {
+  console.error(`错误：${msg}`);
+  process.exit(1);
+}
+
+function tierOf(f) {
+  return KELLY_TABLE.find((r) => f >= r.min && f < r.max) ?? KELLY_TABLE[0];
+}
+
+function roundDownEven(yuan) {
+  return Math.floor(yuan / 2) * 2;
+}
+
+function stakeOf(pctValue, bankroll) {
+  return roundDownEven((pctValue / 100) * bankroll);
+}
+
+// ---------------- fetch ----------------
+
+async function fetchMatches() {
+  const res = await fetch(API_URL, {
+    headers: { "User-Agent": "Mozilla/5.0 (sporttery-2c1 skill)" },
+  });
+  if (!res.ok) die(`竞彩网 API 请求失败：HTTP ${res.status}`);
+  const payload = await res.json();
+  if (!payload?.success || payload?.errorCode !== "0")
+    die(`竞彩网 API 返回异常：${payload?.errorMessage ?? "未知错误"}`);
+
+  const days = payload.value.matchInfoList ?? [];
+  const date = arg("--date", beijingToday());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) die("--date 需要 YYYY-MM-DD 格式");
+
+  const day = days.find((d) => d.businessDate === date);
+  if (!day) {
+    console.error(
+      `业务日 ${date} 无可售赛事。API 返回的业务日：${days
+        .map((d) => d.businessDate)
+        .join("、") || "无"}`
+    );
+    process.exit(1);
+  }
+
+  const raw = day.subMatchList ?? [];
+  const matches = raw
+    .filter((m) => m.matchStatus === "Selling")
+    .map((m) => {
+      const had =
+        num(m.had?.h) && num(m.had?.d) && num(m.had?.a)
+          ? {
+              h: num(m.had.h),
+              d: num(m.had.d),
+              a: num(m.had.a),
+              singleH: m.had.hf === "1",
+              singleD: m.had.df === "1",
+              singleA: m.had.af === "1",
+            }
+          : null;
+      const hhad =
+        num(m.hhad?.h) && num(m.hhad?.d) && num(m.hhad?.a)
+          ? {
+              goalLine: num(m.hhad.goalLine) ?? 0,
+              h: num(m.hhad.h),
+              d: num(m.hhad.d),
+              a: num(m.hhad.a),
+            }
+          : null;
+      return {
+        matchNumStr: m.matchNumStr,
+        matchDate: m.matchDate,
+        matchTime: (m.matchTime ?? "").slice(0, 5),
+        league: m.leagueAbbName ?? "",
+        leagueAll: m.leagueAllName ?? "",
+        home: m.homeTeamAbbName,
+        away: m.awayTeamAbbName,
+        homeRank: m.homeRank ?? "",
+        awayRank: m.awayRank ?? "",
+        had,
+        hhad,
+      };
+    });
+
+  const out = {
+    fetchedAt: nowBeijing(),
+    businessDate: day.businessDate,
+    source: API_URL,
+    matches,
+  };
+
+  const outFile =
+    arg("--out") ?? `./sporttery-matches-${day.businessDate}.json`;
+  fs.writeFileSync(outFile, JSON.stringify(out, null, 2), "utf8");
+
+  console.log(`抓取时间：${out.fetchedAt}（北京时间）`);
+  console.log(`业务日：${out.businessDate}｜可售赛事：${matches.length} 场`);
+  console.log(`数据已写入：${outFile}`);
+  console.log();
+  console.log(
+    "编号".padEnd(9) +
+      "开赛".padEnd(7) +
+      "联赛".padEnd(7) +
+      "对阵".padEnd(24) +
+      "HAD 胜/平/负".padEnd(20) +
+      "让球".padEnd(6) +
+      "HHAD 胜/平/负".padEnd(20) +
+      "单关"
+  );
+  for (const m of matches) {
+    const teams = `${m.home} vs ${m.away}`;
+    const hadText = m.had
+      ? `${m.had.h.toFixed(2)}/${m.had.d.toFixed(2)}/${m.had.a.toFixed(2)}`
+      : "-";
+    const hhadText = m.hhad
+      ? `${m.hhad.h.toFixed(2)}/${m.hhad.d.toFixed(2)}/${m.hhad.a.toFixed(2)}`
+      : "-";
+    const line = m.hhad ? `${m.hhad.goalLine > 0 ? "+" : ""}${m.hhad.goalLine}` : "-";
+    const deep = m.hhad && Math.abs(m.hhad.goalLine) >= 3 ? "⚠深盘" : "";
+    let singles = "";
+    if (m.had) {
+      if (m.had.singleH) singles += "胜";
+      if (m.had.singleD) singles += "平";
+      if (m.had.singleA) singles += "负";
+    }
+    console.log(
+      m.matchNumStr.padEnd(9) +
+        m.matchTime.padEnd(7) +
+        m.league.padEnd(7) +
+        teams.padEnd(24) +
+        hadText.padEnd(20) +
+        line.padEnd(6) +
+        hhadText.padEnd(20) +
+        (singles || "无") +
+        deep
+    );
+  }
+  const deepCount = matches.filter(
+    (m) => m.hhad && Math.abs(m.hhad.goalLine) >= 3
+  ).length;
+  console.log(
+    `\n说明：让球线绝对值≥3 的深盘场次已标 ⚠（基础规则默认排除，共 ${deepCount} 场）。`
+  );
+}
+
+// ---------------- calc ----------------
+
+function loadJson(path, what) {
+  if (!fs.existsSync(path)) die(`${what}文件不存在：${path}`);
+  try {
+    return JSON.parse(fs.readFileSync(path, "utf8"));
+  } catch (e) {
+    die(`${what}文件不是合法 JSON：${path}`);
+  }
+}
+
+function runCalc() {
+  const dataPath = arg("--data");
+  const picksPath = arg("--picks");
+  if (!dataPath || !picksPath)
+    die("calc 需要 --data <matches.json> 和 --picks <picks.json>");
+  const data = loadJson(dataPath, "赛事数据");
+  const input = loadJson(picksPath, "候选");
+
+  const bankroll = Number(arg("--bankroll", input.bankroll));
+  if (!Number.isFinite(bankroll) || bankroll <= 0) die("银行库 B 必须为正数");
+  const legs = Number(arg("--legs", input.legs ?? 2));
+  if (![2, 3].includes(legs)) die("--legs 只支持 2 或 3");
+  const minEv = Number(arg("--min-ev", 0.08));
+  // 收缩与硬上限：判断 p 只采信 λ 倍偏离，EV/凯利/仓位一律用采信概率计算
+  const shrink = Number(arg("--shrink", input.shrink ?? 0.5));
+  if (!Number.isFinite(shrink) || shrink < 0 || shrink > 1)
+    die("--shrink 必须在 0~1 之间（1 = 关闭收缩）");
+  const devCapPp = Number(arg("--dev-cap", input.devCapPp ?? 15));
+  if (!Number.isFinite(devCapPp) || devCapPp <= 0)
+    die("--dev-cap 必须为正数（百分点）");
+  const devCap = devCapPp / 100;
+
+  const byNum = new Map(data.matches.map((m) => [m.matchNumStr, m]));
+  const picks = input.picks ?? [];
+  if (!picks.length) die("picks 为空：至少提供 1 条候选");
+
+  const evaluated = [];
+  const rejected = [];
+  const records = [];
+  for (const p of picks) {
+    const m = byNum.get(p.matchNumStr);
+    if (!m) {
+      rejected.push({ raw: p, reason: "编号在赛事数据中不存在" });
+      continue;
+    }
+    if (!["had", "hhad"].includes(p.pool)) {
+      rejected.push({ raw: p, reason: "pool 必须是 had 或 hhad" });
+      continue;
+    }
+    const pool = m[p.pool];
+    const odds = num(pool?.[p.pick]);
+    if (!odds || odds <= 1) {
+      rejected.push({ raw: p, reason: "该玩法此方向无固定奖金数据" });
+      continue;
+    }
+    const prob = Number(p.prob);
+    if (!Number.isFinite(prob) || prob <= 0 || prob >= 1) {
+      rejected.push({ raw: p, reason: "prob 必须是 0~1 之间的真实胜率估计" });
+      continue;
+    }
+    // 去水公允概率：p_mkt = (1/O) / Σ(1/O_all)
+    const outs = ["h", "d", "a"]
+      .map((k) => num(pool?.[k]))
+      .filter((x) => x && x > 1);
+    if (outs.length < 2) {
+      rejected.push({ raw: p, reason: "该玩法固定奖金数据不足，无法去水计算公允概率" });
+      continue;
+    }
+    const margin = outs.reduce((a, o) => a + 1 / o, 0);
+    const pMkt = 1 / odds / margin;
+    if (!p.reason || !String(p.reason).trim()) {
+      rejected.push({ raw: p, reason: "缺少 reason：每场候选必须写明判断理由" });
+      continue;
+    }
+    const dev = prob - pMkt;
+    const pUsed = pMkt + shrink * dev;
+    const evClaimed = prob * odds - 1;
+    const ev = pUsed * odds - 1;
+    const kelly = (odds * pUsed - 1) / (odds - 1);
+    const tier = tierOf(kelly);
+    const pickLabel = { h: "胜", d: "平", a: "负" }[p.pick];
+    const poolLabel = p.pool === "had" ? "胜平负" : `让球(${pool.goalLine})`;
+    const desc = `${m.matchNumStr} ${m.home} vs ${m.away} ${poolLabel}${pickLabel} @${odds.toFixed(2)}`;
+    const reason = String(p.reason).trim();
+    const pMin = Math.min(1, (1 + minEv) / odds);
+    const record = {
+      matchNumStr: p.matchNumStr,
+      desc,
+      league: m.league,
+      pool: p.pool,
+      pick: p.pick,
+      goalLine: p.pool === "hhad" ? (num(pool.goalLine) ?? 0) : null,
+      odds,
+      pMkt,
+      pClaimed: prob,
+      pUsed,
+      dev,
+      evClaimed,
+      ev,
+      kelly,
+      tierLabel: tier.label,
+      status: "合格",
+    };
+    if (Math.abs(dev) > devCap) {
+      record.status = "弃盘";
+      record.rejectReason = `偏离公允概率 ${(dev * 100).toFixed(1)}pp 超过硬上限 ±${devCapPp}pp，拒收`;
+      rejected.push({ raw: p, match: m, reason: record.rejectReason });
+    } else if (ev <= minEv) {
+      record.status = "弃盘";
+      record.rejectReason = `采信p后 EV=${pct(ev)} 未过 +${minEv * 100}% 铁线（主张EV=${pct(evClaimed)}，公允 ${pct(pMkt)}，需采信p≥${pct(pMin)}），弃盘`;
+      rejected.push({ raw: p, match: m, reason: record.rejectReason });
+    } else if (tier.pct === 0) {
+      record.status = "弃盘";
+      record.rejectReason = `采信p后 凯利=${pct(kelly)} <5% → 「不玩」，弃盘`;
+      rejected.push({ raw: p, match: m, reason: record.rejectReason });
+    } else {
+      evaluated.push({
+        match: m,
+        pool: p.pool,
+        pick: p.pick,
+        desc,
+        league: m.league,
+        odds,
+        prob,
+        pUsed,
+        pMkt,
+        margin,
+        dev,
+        ev,
+        evClaimed,
+        kelly,
+        tier,
+        reason,
+        pMin,
+      });
+    }
+    records.push(record);
+  }
+
+  console.log(`银行库 B：${bankroll} 元｜串关腿数：${legs}｜EV 铁线：+${minEv * 100}%`);
+  console.log(`赛事业务日：${data.businessDate}｜抓取时间：${data.fetchedAt}`);
+  console.log();
+
+  console.log(
+    `== 单场候选评估（采信p = 公允 + λ×偏离，λ=${shrink}；EV/凯利/仓位一律按采信p计算） ==`
+  );
+  for (const e of evaluated) {
+    const singleStake = stakeOf(e.tier.pct, bankroll);
+    const devStr = `${e.dev >= 0 ? "+" : ""}${(e.dev * 100).toFixed(1)}pp`;
+    console.log(
+      `✅ ${e.desc}｜公允=${pct(e.pMkt)}(水位${e.margin.toFixed(3)}) 判断p=${pct(e.prob, 1)}(${devStr}) ` +
+        `采信p=${pct(e.pUsed, 1)} EV=${pct(e.ev)}(主张${pct(e.evClaimed)}) 凯利=${pct(e.kelly)} → ${e.tier.label} ${e.tier.pct}%` +
+        `${singleStake >= 2 ? `（约${singleStake}元/单关参考）` : "（单关金额不足2元）"}；EV铁线需采信p≥${pct(e.pMin)}`
+    );
+    console.log(`   理由：${e.reason}`);
+  }
+  for (const r of rejected) {
+    console.log(
+      `⛔ ${r.raw?.matchNumStr ?? r.match?.matchNumStr ?? "?"}｜${r.reason}`
+    );
+  }
+  console.log();
+
+  const combos = [];
+  const sameLeagueSkipped = [];
+  let underfunded = 0;
+  const k = evaluated.length;
+  const pickIdx = (n, size, start, acc, push) => {
+    if (acc.length === size) return push(acc);
+    for (let i = start; i < n; i++) pickIdx(n, size, i + 1, [...acc, i], push);
+  };
+  pickIdx(k, legs, 0, [], (idxs) => {
+    const legsSel = idxs.map((i) => evaluated[i]);
+    const ms = new Set(legsSel.map((l) => l.match.matchNumStr));
+    if (ms.size !== legs) return; // 同一场比赛不能串自己
+    const leagues = new Set(legsSel.map((l) => l.league));
+    if (leagues.size !== legs) {
+      sameLeagueSkipped.push(legsSel.map((l) => l.desc).join(" + "));
+      return; // 铁律一：绝不串同一联赛
+    }
+    const O = legsSel.reduce((a, l) => a * l.odds, 1);
+    const P = legsSel.reduce((a, l) => a * l.pUsed, 1);
+    const ev = P * O - 1;
+    const kelly = (O * P - 1) / (O - 1);
+    const tier = tierOf(kelly);
+    let pctValue = Math.min(tier.pct / 2, PCT_CAP_PARLAY); // 铁律三：凯利仓位减半
+    const stake = stakeOf(pctValue, bankroll);
+    if (stake >= 2) combos.push({ legsSel, O, P, ev, kelly, tier, pctValue, stake });
+    else underfunded++;
+  });
+
+  console.log(
+    `== 2串1 组合（按采信p计算；已自动执行：EV>+${minEv * 100}%、跨联赛、凯利减半、2元取整） ==`
+  );
+  if (!combos.length) {
+    console.log(
+      "无合格组合。候选不足、同联赛、仓位不足 2 元，或判断的边际经收缩后站不住，都会导致空结果——弃盘本身就是纪律。"
+    );
+    if (shrink < 1)
+      console.log(
+        `提示：当前 λ=${shrink}。可用 --shrink 1 对比未收缩视角；是否调整 λ 应由 calibrate 的校准数据决定，不要为了出单而放松参数。`
+      );
+  } else {
+    combos.sort((a, b) => b.ev - a.ev);
+    combos.forEach((c, i) => {
+      const legsText = c.legsSel.map((l) => l.desc).join(" 串 ");
+      const ret = Math.round(c.stake * c.O * 100) / 100;
+      console.log(
+        `${i < 3 ? "⭐" : "  "} ${legsText}`
+      );
+      console.log(
+        `     综合奖金=${c.O.toFixed(2)} 串关命中率=${pct(c.P, 1)} 串关EV=${pct(c.ev)} 串关凯利=${pct(c.kelly)}` +
+          ` → ${c.tier.label}半仓 ${c.pctValue}% = ${c.stake} 元｜理论返还 ${ret} 元｜最坏亏损 ${c.stake} 元`
+      );
+    });
+    const dropped = underfunded;
+    if (dropped)
+      console.log(`（另有 ${dropped} 个组合因金额不足 2 元被剔除；银行库 0.5% 不足 2 元说明 B 偏小，建议 ≥400 元）`);
+  }
+  if (sameLeagueSkipped.length) {
+    console.log(`\n同联赛组合已被铁律一剔除 ${sameLeagueSkipped.length} 个：`);
+    sameLeagueSkipped.slice(0, 5).forEach((s) => console.log(`   - ${s}`));
+  }
+  if (!hasFlag("--no-save")) {
+    const predOut =
+      arg("--pred-out") ?? `./sporttery-predictions-${data.businessDate}.json`;
+    fs.writeFileSync(
+      predOut,
+      JSON.stringify(
+        {
+          fetchedAt: nowBeijing(),
+          businessDate: data.businessDate,
+          shrink,
+          devCapPp,
+          minEv,
+          candidates: records,
+          combos: combos.map((c) => ({
+            legs: c.legsSel.map((l) => l.match.matchNumStr),
+            desc: c.legsSel.map((l) => l.desc).join(" 串 "),
+            oddsCombined: c.O,
+            probCombined: c.P,
+            ev: c.ev,
+            kelly: c.kelly,
+            stakePct: c.pctValue,
+            stake: c.stake,
+          })),
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    console.log(
+      `\n预测快照已写入：${predOut}（含全部候选的判断/采信概率，复盘校准用）`
+    );
+  }
+  console.log(
+    "\n提示：只执行 ⭐ 推荐组合或你自己复核过的组合；金额必须为 2 元整数倍；本结果不构成投注建议。"
+  );
+}
+
+// ---------------- calibrate ----------------
+
+function runCalibrate() {
+  const predPaths = [];
+  for (let i = 0; i < process.argv.length - 1; i++) {
+    if (process.argv[i] === "--pred" && process.argv[i + 1])
+      predPaths.push(process.argv[i + 1]);
+  }
+  const resultsPath = arg("--results");
+  if (!predPaths.length || !resultsPath)
+    die("calibrate 需要 --pred <预测快照.json>（可多次传入）和 --results <赛果.json>");
+  const resultsDoc = loadJson(resultsPath, "赛果");
+  const samples = [];
+  let usedFiles = 0;
+  for (const path of predPaths) {
+    const doc = loadJson(path, "预测快照");
+    const dayResults = resultsDoc.results?.[doc.businessDate];
+    if (!dayResults) {
+      console.log(
+        `⚠ ${path}（业务日 ${doc.businessDate}）在赛果文件中无对应日期，跳过`
+      );
+      continue;
+    }
+    usedFiles++;
+    for (const c of doc.candidates ?? []) {
+      if (!Number.isFinite(c.pUsed) || !Number.isFinite(c.pMkt)) {
+        console.log(`⚠ ${doc.businessDate} ${c.matchNumStr ?? "?"}：快照缺少概率字段，跳过`);
+        continue;
+      }
+      const r = dayResults[c.matchNumStr];
+      if (!r?.score) continue;
+      const m = String(r.score).match(/^\s*(\d+)\s*[-:]\s*(\d+)\s*$/);
+      if (!m) {
+        console.log(`⚠ 比分无法解析：${doc.businessDate} ${c.matchNumStr} "${r.score}"`);
+        continue;
+      }
+      const hg = Number(m[1]);
+      const ag = Number(m[2]);
+      let actual;
+      if (c.pool === "had") {
+        actual = hg > ag ? "h" : hg === ag ? "d" : "a";
+      } else {
+        const adj = hg + Number(c.goalLine ?? 0);
+        actual = adj > ag ? "h" : adj === ag ? "d" : "a";
+      }
+      samples.push({ ...c, actual, hit: actual === c.pick ? 1 : 0 });
+    }
+  }
+  if (!samples.length) {
+    console.log(
+      "没有可校准的样本：赛果文件需包含对应业务日与场次编号的比分（score: \"主-客\"）。"
+    );
+    return;
+  }
+  const n = samples.length;
+  const brier = (key) =>
+    samples.reduce((a, s) => a + (s[key] - s.hit) ** 2, 0) / n;
+  const roi = (list) =>
+    list.length
+      ? `${((list.reduce((a, s) => a + s.hit * s.odds - 1, 0) / list.length) * 100).toFixed(1)}%`
+      : "n/a";
+
+  console.log(`样本：${n} 条（来自 ${usedFiles} 个预测快照）｜赛果来源：${resultsPath}`);
+  console.log(
+    `Brier 分数（越低越准）：判断p=${brier("pClaimed").toFixed(4)}｜采信p=${brier("pUsed").toFixed(4)}｜市场公允p=${brier("pMkt").toFixed(4)}`
+  );
+  const mk = brier("pMkt");
+  const mu = brier("pUsed");
+  if (mu < mk)
+    console.log(
+      `→ 判断优于市场基准（Brier 低 ${(100 * (mk - mu)).toFixed(2)}pp）：可考虑调高 λ`
+    );
+  else
+    console.log(
+      `→ 判断不及市场基准（Brier 高 ${(100 * (mu - mk)).toFixed(2)}pp）：应调低 λ 或收敛偏离`
+    );
+
+  console.log("\n校准分桶（按采信p）：预测概率 vs 实际命中率");
+  const edges = [0, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1.001];
+  for (let i = 0; i < edges.length - 1; i++) {
+    const g = samples.filter((s) => s.pUsed >= edges[i] && s.pUsed < edges[i + 1]);
+    if (!g.length) continue;
+    const avgP = g.reduce((a, s) => a + s.pUsed, 0) / g.length;
+    const hit = g.reduce((a, s) => a + s.hit, 0) / g.length;
+    console.log(
+      `  ${pct(edges[i], 0)}–${pct(edges[i + 1], 0)}: n=${String(g.length).padEnd(3)} 平均p=${pct(avgP, 1).padEnd(7)} 实际=${pct(hit, 1)}`
+    );
+  }
+
+  console.log("\n按偏离幅度分组（你的判断有没有跑赢市场）：");
+  const devEdges = [0, 0.05, 0.1, 0.15, 1.001];
+  for (let i = 0; i < devEdges.length - 1; i++) {
+    const g = samples.filter((s) => {
+      const d = Math.abs(s.pClaimed - s.pMkt);
+      return d >= devEdges[i] && d < devEdges[i + 1];
+    });
+    if (!g.length) continue;
+    const b = (key) => g.reduce((a, s) => a + (s[key] - s.hit) ** 2, 0) / g.length;
+    console.log(
+      `  |偏离| ${pct(devEdges[i], 0)}–${pct(devEdges[i + 1], 0)}: n=${String(g.length).padEnd(3)} ` +
+        `判断Brier=${b("pClaimed").toFixed(3)} 市场=${b("pMkt").toFixed(3)} ` +
+        (b("pClaimed") < b("pMkt") ? "✅判断更准" : "❌市场更准")
+    );
+  }
+
+  console.log(
+    `\n等注单关 ROI 假设（每条候选 1 单位，非实际串关）：全部候选=${roi(samples)}｜铁律合格=${roi(samples.filter((s) => s.status === "合格"))}`
+  );
+  console.log(
+    "\n说明：样本量小时统计意义有限，累计 100+ 条再下结论；把结论写进「历史教训」，用于调整 --shrink 与 --dev-cap。"
+  );
+}
+
+// ---------------- main ----------------
+
+const cmd = process.argv[2];
+if (cmd === "fetch") {
+  fetchMatches().catch((e) => die(e.message));
+} else if (cmd === "calc") {
+  runCalc();
+} else if (cmd === "calibrate") {
+  runCalibrate();
+} else {
+  console.log(
+    "用法:\n" +
+      "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE]\n" +
+      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.5] [--dev-cap 15] [--no-save]\n" +
+      "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE"
+  );
+  process.exit(cmd ? 1 : 0);
+}

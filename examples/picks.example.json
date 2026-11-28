@@ -1,0 +1,21 @@
+{
+  "bankroll": 4000,
+  "legs": 2,
+  "shrink": 0.5,
+  "picks": [
+    { "matchNumStr": "周六005", "pool": "hhad", "pick": "h", "prob": 0.50,
+      "reason": "贝蒂斯主场让一球2.40高水，隐含41.7%偏低估，主队实力盘口差合理，穿盘概率过半" },
+    { "matchNumStr": "周六010", "pool": "hhad", "pick": "h", "prob": 0.55,
+      "reason": "美因茨让一球2.05，隐含48.8%，主场强势对柏林联合客战疲软，让球后主胜概率过半" },
+    { "matchNumStr": "周六016", "pool": "had", "pick": "h", "prob": 0.66,
+      "reason": "罗森博格主场1.67隐含59.9%，对莫尔德主场优势明显，真实胜率应更高" },
+    { "matchNumStr": "周六011", "pool": "had", "pick": "h", "prob": 0.57,
+      "reason": "曼联主场1.93隐含51.8%，主场对布伦特，真实胜率略高于隐含" },
+    { "matchNumStr": "周六012", "pool": "had", "pick": "h", "prob": 0.81,
+      "reason": "利兹联主场1.35隐含74%，对阵弱旅科文垂，真实胜率约八成" },
+    { "matchNumStr": "周六001", "pool": "hhad", "pick": "a", "prob": 0.68,
+      "reason": "大阪樱花受让1.52隐含65.8%，估计68%略高于隐含" },
+    { "matchNumStr": "周六020", "pool": "hhad", "pick": "a", "prob": 0.60,
+      "reason": "国米让两球1.88，热那亚摆大巴防守，国米赢两球以上概率约六成" }
+  ]
+}
