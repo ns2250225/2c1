@@ -99,26 +99,22 @@ async function fetchMatches() {
   const matches = raw
     .filter((m) => m.matchStatus === "Selling")
     .map((m) => {
-      const had =
-        num(m.had?.h) && num(m.had?.d) && num(m.had?.a)
+      // 按方向保留价格：某方向缺价不再整池丢弃
+      const pool = (src) =>
+        src
           ? {
-              h: num(m.had.h),
-              d: num(m.had.d),
-              a: num(m.had.a),
-              singleH: m.had.hf === "1",
-              singleD: m.had.df === "1",
-              singleA: m.had.af === "1",
+              h: num(src.h),
+              d: num(src.d),
+              a: num(src.a),
+              singleH: src.hf === "1",
+              singleD: src.df === "1",
+              singleA: src.af === "1",
+              goalLine: num(src.goalLine) ?? null,
             }
           : null;
-      const hhad =
-        num(m.hhad?.h) && num(m.hhad?.d) && num(m.hhad?.a)
-          ? {
-              goalLine: num(m.hhad.goalLine) ?? 0,
-              h: num(m.hhad.h),
-              d: num(m.hhad.d),
-              a: num(m.hhad.a),
-            }
-          : null;
+      const had = pool(m.had);
+      const hhad = pool(m.hhad);
+      const hasPrice = (o) => o && [o.h, o.d, o.a].some((x) => x != null);
       return {
         matchNumStr: m.matchNumStr,
         matchDate: m.matchDate,
@@ -129,8 +125,8 @@ async function fetchMatches() {
         away: m.awayTeamAbbName,
         homeRank: m.homeRank ?? "",
         awayRank: m.awayRank ?? "",
-        had,
-        hhad,
+        had: hasPrice(had) ? had : null,
+        hhad: hasPrice(hhad) ? hhad : null,
       };
     });
 
@@ -159,15 +155,19 @@ async function fetchMatches() {
       "HHAD 胜/平/负".padEnd(20) +
       "单关"
   );
+  const fmt = (x) => (x == null ? "-" : x.toFixed(2));
   for (const m of matches) {
     const teams = `${m.home} vs ${m.away}`;
     const hadText = m.had
-      ? `${m.had.h.toFixed(2)}/${m.had.d.toFixed(2)}/${m.had.a.toFixed(2)}`
+      ? `${fmt(m.had.h)}/${fmt(m.had.d)}/${fmt(m.had.a)}`
       : "-";
     const hhadText = m.hhad
-      ? `${m.hhad.h.toFixed(2)}/${m.hhad.d.toFixed(2)}/${m.hhad.a.toFixed(2)}`
+      ? `${fmt(m.hhad.h)}/${fmt(m.hhad.d)}/${fmt(m.hhad.a)}`
       : "-";
-    const line = m.hhad ? `${m.hhad.goalLine > 0 ? "+" : ""}${m.hhad.goalLine}` : "-";
+    const line =
+      m.hhad && m.hhad.goalLine != null
+        ? `${m.hhad.goalLine > 0 ? "+" : ""}${m.hhad.goalLine}`
+        : "-";
     const deep = m.hhad && Math.abs(m.hhad.goalLine) >= 3 ? "⚠深盘" : "";
     let singles = "";
     if (m.had) {
@@ -188,7 +188,7 @@ async function fetchMatches() {
     );
   }
   const deepCount = matches.filter(
-    (m) => m.hhad && Math.abs(m.hhad.goalLine) >= 3
+    (m) => m.hhad && m.hhad.goalLine != null && Math.abs(m.hhad.goalLine) >= 3
   ).length;
   console.log(
     `\n说明：让球线绝对值≥3 的深盘场次已标 ⚠（基础规则默认排除，共 ${deepCount} 场）。`
@@ -227,6 +227,15 @@ function runCalc() {
   if (!Number.isFinite(devCapPp) || devCapPp <= 0)
     die("--dev-cap 必须为正数（百分点）");
   const devCap = devCapPp / 100;
+  const minHit = Number(arg("--min-hit", input.minHit ?? 0.18));
+  if (!Number.isFinite(minHit) || minHit < 0 || minHit > 1)
+    die("--min-hit 必须在 0~1 之间");
+  const maxShow = Number(arg("--max-show", input.maxShow ?? 8));
+  if (!Number.isInteger(maxShow) || maxShow < 1) die("--max-show 必须为正整数");
+  const maxTotalRaw = arg("--max-total");
+  const maxTotal = maxTotalRaw == null ? null : Number(maxTotalRaw);
+  if (maxTotal !== null && (!Number.isFinite(maxTotal) || maxTotal <= 0))
+    die("--max-total 必须为正数（元）");
 
   const byNum = new Map(data.matches.map((m) => [m.matchNumStr, m]));
   const picks = input.picks ?? [];
@@ -239,6 +248,26 @@ function runCalc() {
     const m = byNum.get(p.matchNumStr);
     if (!m) {
       rejected.push({ raw: p, reason: "编号在赛事数据中不存在" });
+      continue;
+    }
+    // 基础规则：深盘场次强制弃盘（纪律进脚本）
+    const deepLine = m.hhad?.goalLine;
+    if (deepLine != null && Math.abs(deepLine) >= 3) {
+      rejected.push({
+        raw: p,
+        match: m,
+        reason: `基础规则：深盘（让球 ${deepLine}，|让球|≥3），弃盘`,
+      });
+      continue;
+    }
+    // 已开赛的场次无法出票
+    const kickoffMs = Date.parse(`${m.matchDate}T${m.matchTime || "00:00"}+08:00`);
+    if (Number.isFinite(kickoffMs) && Date.now() >= kickoffMs) {
+      rejected.push({
+        raw: p,
+        match: m,
+        reason: `已开赛（北京时间 ${m.matchDate} ${m.matchTime}），弃盘`,
+      });
       continue;
     }
     if (!["had", "hhad"].includes(p.pool)) {
@@ -338,6 +367,11 @@ function runCalc() {
 
   console.log(`银行库 B：${bankroll} 元｜串关腿数：${legs}｜EV 铁线：+${minEv * 100}%`);
   console.log(`赛事业务日：${data.businessDate}｜抓取时间：${data.fetchedAt}`);
+  const fetchedMs = Date.parse(String(data.fetchedAt).replace(" ", "T") + "+08:00");
+  if (Number.isFinite(fetchedMs) && Date.now() - fetchedMs > 2 * 3600 * 1000) {
+    const ageH = ((Date.now() - fetchedMs) / 3600000).toFixed(1);
+    console.log(`⚠ 距抓取已 ${ageH} 小时，固定奖金可能已漂移，出票前请重新 fetch 核对`);
+  }
   console.log();
 
   console.log(
@@ -363,6 +397,7 @@ function runCalc() {
   const combos = [];
   const sameLeagueSkipped = [];
   let underfunded = 0;
+  let belowHit = 0;
   const k = evaluated.length;
   const pickIdx = (n, size, start, acc, push) => {
     if (acc.length === size) return push(acc);
@@ -379,21 +414,29 @@ function runCalc() {
     }
     const O = legsSel.reduce((a, l) => a * l.odds, 1);
     const P = legsSel.reduce((a, l) => a * l.pUsed, 1);
+    if (P < minHit) {
+      belowHit++; // 命中率下限：剔除彩票型组合
+      return;
+    }
     const ev = P * O - 1;
     const kelly = (O * P - 1) / (O - 1);
     const tier = tierOf(kelly);
     let pctValue = Math.min(tier.pct / 2, PCT_CAP_PARLAY); // 铁律三：凯利仓位减半
     const stake = stakeOf(pctValue, bankroll);
-    if (stake >= 2) combos.push({ legsSel, O, P, ev, kelly, tier, pctValue, stake });
+    const sameArch = legsSel.every(
+      (l) => l.pool === legsSel[0].pool && l.pick === legsSel[0].pick
+    );
+    if (stake >= 2)
+      combos.push({ legsSel, O, P, ev, kelly, tier, pctValue, stake, sameArch });
     else underfunded++;
   });
 
   console.log(
-    `== 2串1 组合（按采信p计算；已自动执行：EV>+${minEv * 100}%、跨联赛、凯利减半、2元取整） ==`
+    `== 2串1 组合（按采信p计算；已自动执行：EV>+${minEv * 100}%、跨联赛、命中率≥${pct(minHit, 0)}、凯利减半、2元取整） ==`
   );
   if (!combos.length) {
     console.log(
-      "无合格组合。候选不足、同联赛、仓位不足 2 元，或判断的边际经收缩后站不住，都会导致空结果——弃盘本身就是纪律。"
+      "无合格组合。候选不足、同联赛、命中率过低、仓位不足 2 元，或判断的边际经收缩后站不住，都会导致空结果——弃盘本身就是纪律。"
     );
     if (shrink < 1)
       console.log(
@@ -401,21 +444,55 @@ function runCalc() {
       );
   } else {
     combos.sort((a, b) => b.ev - a.ev);
-    combos.forEach((c, i) => {
-      const legsText = c.legsSel.map((l) => l.desc).join(" 串 ");
+    let shown = combos;
+    let overBudget = 0;
+    if (maxTotal !== null) {
+      shown = [];
+      let total = 0;
+      for (const c of combos) {
+        if (total + c.stake <= maxTotal) {
+          shown.push(c);
+          total += c.stake;
+        } else overBudget++;
+      }
+    }
+    // ⭐ 双维度：EV 前二 + 命中率第一（在展示范围内取，保证星标可见）
+    const visible = shown.slice(0, maxShow);
+    const evTop = visible.slice(0, 2);
+    let hitTop = null;
+    for (const c of visible) if (!hitTop || c.P > hitTop.P) hitTop = c;
+    const starred = new Set([...evTop, hitTop].filter(Boolean));
+    visible.forEach((c) => {
       const ret = Math.round(c.stake * c.O * 100) / 100;
       console.log(
-        `${i < 3 ? "⭐" : "  "} ${legsText}`
+        `${starred.has(c) ? "⭐" : "  "} ${c.legsSel.map((l) => l.desc).join(" 串 ")}`
       );
       console.log(
         `     综合奖金=${c.O.toFixed(2)} 串关命中率=${pct(c.P, 1)} 串关EV=${pct(c.ev)} 串关凯利=${pct(c.kelly)}` +
           ` → ${c.tier.label}半仓 ${c.pctValue}% = ${c.stake} 元｜理论返还 ${ret} 元｜最坏亏损 ${c.stake} 元`
       );
+      if (c.sameArch)
+        console.log(
+          `     ⚠ 两腿为同玩法同方向（同构盘口），市场误读会一起错，请复核`
+        );
     });
-    const dropped = underfunded;
-    if (dropped)
-      console.log(`（另有 ${dropped} 个组合因金额不足 2 元被剔除；银行库 0.5% 不足 2 元说明 B 偏小，建议 ≥400 元）`);
+    const totalStake = shown.reduce((a, c) => a + c.stake, 0);
+    console.log(
+      `\n以上组合若全部执行共需 ${totalStake} 元（银行库 ${bankroll} 元）｜⭐ = EV 前二 + 命中率第一`
+    );
+    if (maxTotal !== null && overBudget)
+      console.log(`已按 --max-total ${maxTotal} 元截断，剔除 ${overBudget} 个组合`);
+    if (shown.length > maxShow)
+      console.log(`另有 ${shown.length - maxShow} 个组合未展示（--max-show 可调整）`);
   }
+  if (belowHit)
+    console.log(
+      `（另有 ${belowHit} 个组合因串关命中率低于 ${pct(minHit, 0)} 被过滤，--min-hit 可调）`
+    );
+  if (underfunded)
+    console.log(
+      `（另有 ${underfunded} 个组合因金额不足 2 元被剔除；银行库 0.5% 不足 2 元说明 B 偏小，建议 ≥400 元）`
+    );
   if (sameLeagueSkipped.length) {
     console.log(`\n同联赛组合已被铁律一剔除 ${sameLeagueSkipped.length} 个：`);
     sameLeagueSkipped.slice(0, 5).forEach((s) => console.log(`   - ${s}`));
@@ -442,6 +519,7 @@ function runCalc() {
             kelly: c.kelly,
             stakePct: c.pctValue,
             stake: c.stake,
+            sameArch: c.sameArch,
           })),
         },
         null,
@@ -584,7 +662,7 @@ if (cmd === "fetch") {
   console.log(
     "用法:\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE]\n" +
-      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--dev-cap 20] [--no-save]\n" +
+      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--dev-cap 20] [--min-hit 0.18] [--max-show 8] [--max-total N] [--no-save]\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE"
   );
   process.exit(cmd ? 1 : 0);
