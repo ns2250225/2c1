@@ -1,6 +1,11 @@
 ---
 name: sporttery-2c1
-description: 竞彩足球 2串1 正EV+凯利仓位选彩助手。只要用户提到足彩、竞彩、2串1、二串一、串关、今天/明天有什么比赛可以买、正EV、凯利公式、仓位管理，或想让你推荐竞彩比赛组合，就使用本 skill：从竞彩网官方 API 抓取当日可售赛事，按"每场 EV>+8%、绝不串同一联赛、凯利仓位减半"三条铁律筛选，输出可执行的 2串1 方案与弃盘清单。数据来自竞彩网官方接口（sporttery.cn）。
+version: 1.0.0
+display_name: 竞彩2串1 · 正EV选彩助手
+display_name_en: Sporttery 2C1 Positive-EV Picker
+description: '竞彩足球 2串1 正EV+凯利仓位选彩助手。只要用户提到足彩、竞彩、2串1、二串一、串关、今天/明天有什么比赛可以买、正EV、凯利公式、仓位管理，或想让你推荐竞彩比赛组合，就使用本 skill：从竞彩网官方 API 抓取当日可售赛事，按"每场 EV>+8%、绝不串同一联赛、凯利仓位减半"三条铁律筛选，输出可执行的 2串1 方案与弃盘清单。数据来自竞彩网官方接口（sporttery.cn）。'
+description_zh: '竞彩足球 2串1（二串一/串关）正EV选彩助手：抓取竞彩网官方 API 当日可售赛事，按每场 EV>+8%、绝不串同一联赛、凯利仓位减半三条铁律筛选，输出可执行的 2串1 方案、注金与弃盘清单；用户提到足彩、竞彩、串关、正EV、凯利公式、仓位管理或让你推荐竞彩组合时使用。'
+description_en: 'Sporttery football 2-leg parlay (2C1) positive-EV picker that fetches sellable fixtures for the business day from the official sporttery.cn API and applies three non-negotiable rules — EV above +8% per leg, never two legs from the same league, and half-Kelly staking — to output actionable 2-leg combos, stake amounts, and a no-bet list.'
 ---
 
 # 竞彩 2串1 · 正EV + 凯利仓位
