@@ -70,6 +70,41 @@ function stakeOf(pctValue, bankroll) {
   return roundDownEven((pctValue / 100) * bankroll);
 }
 
+// ---------------- 跨模型一致性常量 ----------------
+// 证据档位 → 固定偏离（pp）：模型只贴标签，数值由脚本映射（--dev-ladder 可调）
+const DEFAULT_DEV_LADDER_PP = { weak: 8, medium: 12, strong: 16 };
+const CLAIMS = ["none", "weak", "medium", "strong"];
+
+function parseLadder(raw) {
+  if (raw == null) return null;
+  const parts = String(raw).split(/[,，]/).map((s) => Number(s.trim()));
+  if (parts.length !== 3 || parts.some((x) => !Number.isFinite(x) || x < 0))
+    die("--dev-ladder 需要 3 个非负数（weak,medium，strong，单位 pp），如 8,12,16");
+  const [weak, medium, strong] = parts;
+  if (!(weak <= medium && medium <= strong))
+    die("--dev-ladder 三档必须递增（weak ≤ medium ≤ strong）");
+  return { weak, medium, strong };
+}
+
+function parseJsonLadder(raw) {
+  if (raw == null) return { ...DEFAULT_DEV_LADDER_PP };
+  if (!Array.isArray(raw) || raw.length !== 3)
+    die("devLadder 需要 [weak, medium, strong] 三个数（单位 pp）");
+  const [weak, medium, strong] = raw.map(Number);
+  if ([weak, medium, strong].some((x) => !Number.isFinite(x) || x < 0))
+    die("devLadder 三个值必须是非负数");
+  if (!(weak <= medium && medium <= strong))
+    die("devLadder 三档必须递增（weak ≤ medium ≤ strong）");
+  return { weak, medium, strong };
+}
+
+// evidence 允许字符串或字符串数组，统一归一化为非空字符串数组
+function normEvidence(e) {
+  if (e == null) return [];
+  const arr = Array.isArray(e) ? e : [e];
+  return arr.map((x) => String(x).trim()).filter(Boolean);
+}
+
 // ---------------- fetch ----------------
 
 async function fetchMatches() {
@@ -236,6 +271,18 @@ function runCalc() {
   const maxTotal = maxTotalRaw == null ? null : Number(maxTotalRaw);
   if (maxTotal !== null && (!Number.isFinite(maxTotal) || maxTotal <= 0))
     die("--max-total 必须为正数（元）");
+  // 跨模型一致性参数：证据档位表（CLI > 输入 JSON > 默认值）
+  const ladderPp =
+    parseLadder(arg("--dev-ladder")) ?? parseJsonLadder(input.devLadder);
+  const ladder = {
+    weak: ladderPp.weak / 100,
+    medium: ladderPp.medium / 100,
+    strong: ladderPp.strong / 100,
+  };
+  const strongDev = ladderPp.strong / 100;
+  const gapTable = [];
+  let legacyCount = 0;
+  let conflictCount = 0;
 
   const byNum = new Map(data.matches.map((m) => [m.matchNumStr, m]));
   const picks = input.picks ?? [];
@@ -270,6 +317,26 @@ function runCalc() {
       });
       continue;
     }
+    // 方向缺口表数据：全部玩法方向过 EV 铁线所需偏离（确定性计算，供模型核对可行性）
+    const gapRows = [];
+    for (const poolKey of ["had", "hhad"]) {
+      const pl = m[poolKey];
+      if (!pl) continue;
+      const gOuts = ["h", "d", "a"]
+        .map((k) => num(pl[k]))
+        .filter((x) => x && x > 1);
+      if (gOuts.length < 2) continue;
+      const gMargin = gOuts.reduce((a, o) => a + 1 / o, 0);
+      for (const dir of ["h", "d", "a"]) {
+        const o = num(pl[dir]);
+        if (!o || o <= 1) continue;
+        const gPmkt = 1 / o / gMargin;
+        const devNeed = Math.max(0, ((1 + minEv) / o - gPmkt) / shrink);
+        gapRows.push({ pool: poolKey, dir, odds: o, devNeed });
+      }
+    }
+    gapRows.sort((a, b) => a.devNeed - b.devNeed);
+    gapTable.push({ matchNumStr: m.matchNumStr, rows: gapRows });
     if (!["had", "hhad"].includes(p.pool)) {
       rejected.push({ raw: p, reason: "pool 必须是 had 或 hhad" });
       continue;
@@ -278,11 +345,6 @@ function runCalc() {
     const odds = num(pool?.[p.pick]);
     if (!odds || odds <= 1) {
       rejected.push({ raw: p, reason: "该玩法此方向无固定奖金数据" });
-      continue;
-    }
-    const prob = Number(p.prob);
-    if (!Number.isFinite(prob) || prob <= 0 || prob >= 1) {
-      rejected.push({ raw: p, reason: "prob 必须是 0~1 之间的真实胜率估计" });
       continue;
     }
     // 去水公允概率：p_mkt = (1/O) / Σ(1/O_all)
@@ -299,7 +361,44 @@ function runCalc() {
       rejected.push({ raw: p, reason: "缺少 reason：每场候选必须写明判断理由" });
       continue;
     }
-    const dev = prob - pMkt;
+    // 判断 p 的来源：claim 证据档位（跨模型一致）或旧版自由 prob（兼容期）
+    let prob, dev, claim = null, format, evidence = null;
+    if (p.claim != null) {
+      claim = String(p.claim).toLowerCase();
+      if (!CLAIMS.includes(claim)) {
+        rejected.push({ raw: p, reason: `claim 必须是 ${CLAIMS.join("/")}` });
+        continue;
+      }
+      if (p.prob != null) conflictCount++;
+      const evArr = normEvidence(p.evidence);
+      const needEv = { weak: 1, medium: 1, strong: 2 }[claim] ?? 0;
+      if (evArr.length < needEv) {
+        rejected.push({
+          raw: p,
+          reason: `claim=${claim} 需要至少 ${needEv} 条 evidence 证据（写明来源与日期），当前 ${evArr.length} 条`,
+        });
+        continue;
+      }
+      dev = claim === "none" ? 0 : ladder[claim];
+      prob = pMkt + dev;
+      evidence = evArr;
+      format = "claim";
+    } else if (p.prob != null) {
+      prob = Number(p.prob);
+      if (!Number.isFinite(prob) || prob <= 0 || prob >= 1) {
+        rejected.push({ raw: p, reason: "prob 必须是 0~1 之间的真实胜率估计" });
+        continue;
+      }
+      dev = prob - pMkt;
+      format = "legacy";
+      legacyCount++;
+    } else {
+      rejected.push({
+        raw: p,
+        reason: "缺少 claim 证据档位（none/weak/medium/strong）；旧版 prob 格式仍兼容但不再推荐",
+      });
+      continue;
+    }
     const pUsed = pMkt + shrink * dev;
     const evClaimed = prob * odds - 1;
     const ev = pUsed * odds - 1;
@@ -310,6 +409,12 @@ function runCalc() {
     const desc = `${m.matchNumStr} ${m.home} vs ${m.away} ${poolLabel}${pickLabel} @${odds.toFixed(2)}`;
     const reason = String(p.reason).trim();
     const pMin = Math.min(1, (1 + minEv) / odds);
+    const claimWord =
+      format === "claim"
+        ? claim === "none"
+          ? "档位none=0pp（无信息增量 → EV 恒为负水位，确定性弃盘）"
+          : `档位${claim}=${ladderPp[claim]}pp`
+        : `你主张${(dev * 100).toFixed(1)}pp`;
     const record = {
       matchNumStr: p.matchNumStr,
       desc,
@@ -327,6 +432,9 @@ function runCalc() {
       kelly,
       tierLabel: tier.label,
       status: "合格",
+      format,
+      claim,
+      evidence,
     };
     if (Math.abs(dev) > devCap) {
       record.status = "弃盘";
@@ -335,7 +443,7 @@ function runCalc() {
     } else if (ev <= minEv) {
       const devNeedPp = Math.max(0, ((pMin - pMkt) / shrink) * 100);
       record.status = "弃盘";
-      record.rejectReason = `采信p后 EV=${pct(ev)} 未过 +${minEv * 100}% 铁线（主张EV=${pct(evClaimed)}，公允 ${pct(pMkt)}，需采信p≥${pct(pMin)}，即偏离≥${devNeedPp.toFixed(1)}pp、你主张${(dev * 100).toFixed(1)}pp），弃盘`;
+      record.rejectReason = `采信p后 EV=${pct(ev)} 未过 +${minEv * 100}% 铁线（主张EV=${pct(evClaimed)}，公允 ${pct(pMkt)}，需采信p≥${pct(pMin)}，即偏离≥${devNeedPp.toFixed(1)}pp、${claimWord}），弃盘`;
       rejected.push({ raw: p, match: m, reason: record.rejectReason });
     } else if (tier.pct === 0) {
       record.status = "弃盘";
@@ -372,14 +480,53 @@ function runCalc() {
     const ageH = ((Date.now() - fetchedMs) / 3600000).toFixed(1);
     console.log(`⚠ 距抓取已 ${ageH} 小时，固定奖金可能已漂移，出票前请重新 fetch 核对`);
   }
+  console.log(
+    `证据档位→偏离：weak +${ladderPp.weak}pp / medium +${ladderPp.medium}pp / strong +${ladderPp.strong}pp`
+  );
+  if (legacyCount)
+    console.log(
+      `⚠ ${legacyCount} 条候选使用旧版自由 prob 格式：数值因模型而异，跨模型一致性差，请迁移到 claim 档位制（见 SKILL.md Step 4）`
+    );
+  if (conflictCount)
+    console.log(
+      `⚠ ${conflictCount} 条候选同时提供 claim 与 prob：已按 claim 档位执行，prob 被忽略`
+    );
+  if (ladderPp.strong > devCapPp)
+    console.log(
+      `⚠ strong 档 ${ladderPp.strong}pp 超过偏离硬上限 ${devCapPp}pp，strong 档候选将被全部拒收`
+    );
   console.log();
 
+  if (gapTable.length) {
+    console.log(
+      "== 方向缺口表（各玩法方向过 EV 铁线所需偏离；仅供核对可行性，方向必须由证据决定） =="
+    );
+    for (const g of gapTable) {
+      const rows = g.rows
+        .map((r) => `${r.pool} ${r.dir} ≥${(r.devNeed * 100).toFixed(1)}pp`)
+        .join(" ｜ ");
+      const feas = g.rows.filter(
+        (r) => r.devNeed <= strongDev && r.devNeed <= devCap
+      );
+      console.log(`🧭 ${g.matchNumStr}：${rows}`);
+      console.log(
+        `   档位制内可行方向（strong=${ladderPp.strong}pp、dev-cap=${devCapPp}pp）${feas.length}/${g.rows.length}` +
+          (feas.length
+            ? `：${feas.map((r) => `${r.pool} ${r.dir}`).join("、")}`
+            : " ——本场无方向能过 EV 铁线，claim 直接给 none 弃盘")
+      );
+    }
+    console.log();
+  }
   console.log(
     `== 单场候选评估（采信p = 公允 + λ×偏离，λ=${shrink}；EV/凯利/仓位一律按采信p计算） ==`
   );
   for (const e of evaluated) {
     const singleStake = stakeOf(e.tier.pct, bankroll);
-    const devStr = `${e.dev >= 0 ? "+" : ""}${(e.dev * 100).toFixed(1)}pp`;
+    const devStr =
+      e.format === "claim"
+        ? `档位${e.claim}`
+        : `${e.dev >= 0 ? "+" : ""}${(e.dev * 100).toFixed(1)}pp`;
     console.log(
       `✅ ${e.desc}｜公允=${pct(e.pMkt)}(水位${e.margin.toFixed(3)}) 判断p=${pct(e.prob, 1)}(${devStr}) ` +
         `采信p=${pct(e.pUsed, 1)} EV=${pct(e.ev)}(主张${pct(e.evClaimed)}) 凯利=${pct(e.kelly)} → ${e.tier.label} ${e.tier.pct}%` +
@@ -509,6 +656,8 @@ function runCalc() {
           shrink,
           devCapPp,
           minEv,
+          mode: "claim-ladder",
+          devLadderPp: ladderPp,
           candidates: records,
           combos: combos.map((c) => ({
             legs: c.legsSel.map((l) => l.match.matchNumStr),

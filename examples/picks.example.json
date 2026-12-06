@@ -3,19 +3,23 @@
   "legs": 2,
   "shrink": 0.7,
   "picks": [
-    { "matchNumStr": "周六005", "pool": "hhad", "pick": "h", "prob": 0.50,
-      "reason": "贝蒂斯主场让一球2.40高水，隐含41.7%偏低估，主队实力盘口差合理，穿盘概率过半" },
-    { "matchNumStr": "周六010", "pool": "hhad", "pick": "h", "prob": 0.55,
-      "reason": "美因茨让一球2.05，隐含48.8%，主场强势对柏林联合客战疲软，让球后主胜概率过半" },
-    { "matchNumStr": "周六016", "pool": "had", "pick": "h", "prob": 0.66,
-      "reason": "罗森博格主场1.67隐含59.9%，对莫尔德主场优势明显，真实胜率应更高" },
-    { "matchNumStr": "周六011", "pool": "had", "pick": "h", "prob": 0.57,
-      "reason": "曼联主场1.93隐含51.8%，主场对布伦特，真实胜率略高于隐含" },
-    { "matchNumStr": "周六012", "pool": "had", "pick": "h", "prob": 0.81,
-      "reason": "利兹联主场1.35隐含74%，对阵弱旅科文垂，真实胜率约八成" },
-    { "matchNumStr": "周六001", "pool": "hhad", "pick": "a", "prob": 0.68,
-      "reason": "大阪樱花受让1.52隐含65.8%，估计68%略高于隐含" },
-    { "matchNumStr": "周六020", "pool": "hhad", "pick": "a", "prob": 0.60,
-      "reason": "国米让两球1.88，热那亚摆大巴防守，国米赢两球以上概率约六成" }
+    { "matchNumStr": "周六005", "pool": "hhad", "pick": "h", "claim": "strong",
+      "evidence": [
+        "贝蒂斯官方公告 12-04：主力前锋伤愈复出进入大名单",
+        "踢球者 12-05：巴列卡诺主力中卫累积黄牌停赛"
+      ],
+      "reason": "锋线回归+对手后防停赛，让一球后主胜概率上修" },
+    { "matchNumStr": "周六010", "pool": "had", "pick": "h", "claim": "medium",
+      "evidence": ["TA 12-05：客队主力后腰累积黄牌停赛"],
+      "reason": "对手中场屏障缺阵，主胜概率上修" },
+    { "matchNumStr": "周六016", "pool": "hhad", "pick": "a", "claim": "weak",
+      "evidence": ["盘口结构：主队让一球后仍高水 2.40，市场对穿盘信心不足"],
+      "reason": "纯盘口结构异常，客队受让方向被低估" },
+    { "matchNumStr": "周六020", "pool": "hhad", "pick": "a", "claim": "strong",
+      "evidence": [
+        "国米官方 12-05：主力边锋伤愈复出",
+        "米兰体育报 12-05：热那亚双中卫一人停赛一人伤缺"
+      ],
+      "reason": "对手后防两名主力缺阵，国米让两球后客胜概率上修" }
   ]
 }
