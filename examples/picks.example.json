@@ -3,20 +3,23 @@
   "legs": 2,
   "shrink": 0.7,
   "picks": [
-    { "matchNumStr": "周六005", "pool": "had", "pick": "h", "claim": "strong",
+    { "matchNumStr": "周六005", "pool": "had", "pick": "h", "dev": 15,
       "evidence": [
         "[官方] 2026-12-05 俱乐部官方首发名单：巴列卡诺主力中卫伤缺，替补中卫首发",
-        "[媒体] 2026-12-05 踢球者：贝蒂斯无新增伤情，首发齐整"
+        "[媒体] 2026-12-05 踢球者：贝蒂斯近 5 场 xG 全面落后，客场状态低迷"
       ],
-      "reason": "客队后防核心缺阵且官方首发名单与盘口抓取同日（未被完全定价），主胜概率被低估" },
-    { "matchNumStr": "周六010", "pool": "had", "pick": "h", "claim": "medium",
-      "evidence": ["[媒体] 2026-12-04 TA：客队主力后腰累积黄牌停赛"],
-      "reason": "对手中场屏障缺阵，主胜概率上修" },
-    { "matchNumStr": "周六016", "pool": "hhad", "pick": "a", "claim": "weak",
+      "reason": "官方首发名单与状态证据同向且晚于盘口抓取（未被完全定价），主胜概率被低估约 15pp" },
+    { "matchNumStr": "周六010", "pool": "had", "pick": "h", "dev": 11,
+      "evidence": ["[媒体] 2026-12-04 TA：客队主力后腰累积黄牌停赛，客队一周双赛"],
+      "reason": "对手中场屏障缺阵叠加赛程疲劳，主胜概率上修" },
+    { "matchNumStr": "周六016", "pool": "hhad", "pick": "a", "dev": 6,
       "evidence": ["盘口结构：主队让一球后仍高水 2.40，市场对穿盘信心不足"],
-      "reason": "纯盘口结构异常，客队受让方向被低估" },
-    { "matchNumStr": "周六020", "pool": "hhad", "pick": "a", "claim": "medium",
+      "reason": "纯盘口结构异常（无新闻），客队受让方向小幅低估" },
+    { "matchNumStr": "周六020", "pool": "hhad", "pick": "a", "dev": 12,
       "evidence": ["[媒体] 2026-12-05 米兰体育报：热那亚双中卫一人停赛一人伤缺"],
-      "reason": "对手后防两名主力缺阵（多源公开情报按 medium 处理），国米让两球后客胜上修" }
+      "reason": "对手后防两名主力缺阵，国米让两球后客胜上修；让球盘 dev 封顶 12pp" },
+    { "matchNumStr": "周六022", "pool": "had", "pick": "h", "claim": "medium",
+      "evidence": ["[媒体] 2026-12-04 队报：主队新帅上任后改打三中卫"],
+      "reason": "旧 claim 格式兼容示例：medium 按固定阶梯映射为 dev=+12pp，建议迁移到 dev 字段" }
   ]
 }
