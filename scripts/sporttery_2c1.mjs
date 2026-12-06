@@ -7,6 +7,7 @@
 // 用法:
 //   node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE]
 //   node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08]
+//       [--shrink 0.7] [--dev-cap 20] [--dev-ladder 8,12,16] [--hhad-cap weak|medium|strong] [--min-hit 0.18]
 
 import fs from "node:fs";
 
@@ -74,6 +75,7 @@ function stakeOf(pctValue, bankroll) {
 // 证据档位 → 固定偏离（pp）：模型只贴标签，数值由脚本映射（--dev-ladder 可调）
 const DEFAULT_DEV_LADDER_PP = { weak: 8, medium: 12, strong: 16 };
 const CLAIMS = ["none", "weak", "medium", "strong"];
+const TIER_RANK = { none: 0, weak: 1, medium: 2, strong: 3 };
 
 function parseLadder(raw) {
   if (raw == null) return null;
@@ -98,11 +100,32 @@ function parseJsonLadder(raw) {
   return { weak, medium, strong };
 }
 
-// evidence 允许字符串或字符串数组，统一归一化为非空字符串数组
+// evidence 条目归一化：推荐字符串格式 "[官方]/[媒体]/[数据] YYYY-MM-DD 一句话事实"
+// 也兼容对象 {src, date, text}。返回 {src(official/media/data/null), date(YYYY-MM-DD|null), text}
+const EVIDENCE_SRC_MAP = { 官方: "official", 媒体: "media", 数据: "data" };
 function normEvidence(e) {
   if (e == null) return [];
   const arr = Array.isArray(e) ? e : [e];
-  return arr.map((x) => String(x).trim()).filter(Boolean);
+  return arr
+    .map((x) => {
+      if (x && typeof x === "object") {
+        const raw = String(x.src ?? x.source ?? "").trim();
+        const date = String(x.date ?? "").match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? null;
+        const text = String(x.text ?? "").trim();
+        if (!raw && !text && !date) return null;
+        const src =
+          EVIDENCE_SRC_MAP[raw] ??
+          (/official/i.test(raw) ? "official" : raw ? "media" : null);
+        return { src, date, text: text || `[${raw}] ${date ?? ""}`.trim() };
+      }
+      const s = String(x).trim();
+      if (!s) return null;
+      const pm = s.match(/^\[(官方|媒体|数据)\]\s*/);
+      const rest = pm ? s.slice(pm[0].length) : s;
+      const date = rest.match(/\d{4}-\d{2}-\d{2}/)?.[0] ?? null;
+      return { src: pm ? EVIDENCE_SRC_MAP[pm[1]] : null, date, text: s };
+    })
+    .filter(Boolean);
 }
 
 // ---------------- fetch ----------------
@@ -279,13 +302,26 @@ function runCalc() {
     medium: ladderPp.medium / 100,
     strong: ladderPp.strong / 100,
   };
-  const strongDev = ladderPp.strong / 100;
+  // 让球盘档位封顶：让球线与让球水位是市场为强弱差专门定价的产物，strong 只适用于胜平负盘
+  const hhadCapClaim = String(
+    arg("--hhad-cap", input.hhadCap ?? "medium")
+  ).toLowerCase();
+  if (!["weak", "medium", "strong"].includes(hhadCapClaim))
+    die("--hhad-cap 只支持 weak/medium/strong");
   const gapTable = [];
   let legacyCount = 0;
   let conflictCount = 0;
+  let downgradeCount = 0;
 
   const byNum = new Map(data.matches.map((m) => [m.matchNumStr, m]));
   const picks = input.picks ?? [];
+  // 候选池结构：让球盘过度集中 = "追逐高赔缺口"的结构性偏差（2026-12-07 复盘教训）
+  const poolSub = { had: 0, hhad: 0 };
+  for (const p of picks)
+    if (p.pool === "had" || p.pool === "hhad") poolSub[p.pool]++;
+  const poolTotal = poolSub.had + poolSub.hhad;
+  const poolConcWarn =
+    poolSub.hhad >= 3 && poolTotal > 0 && poolSub.hhad / poolTotal > 2 / 3;
   if (!picks.length) die("picks 为空：至少提供 1 条候选");
 
   const evaluated = [];
@@ -363,6 +399,7 @@ function runCalc() {
     }
     // 判断 p 的来源：claim 证据档位（跨模型一致）或旧版自由 prob（兼容期）
     let prob, dev, claim = null, format, evidence = null;
+    let downgradeFrom = null, downgradeWhy = null;
     if (p.claim != null) {
       claim = String(p.claim).toLowerCase();
       if (!CLAIMS.includes(claim)) {
@@ -370,18 +407,52 @@ function runCalc() {
         continue;
       }
       if (p.prob != null) conflictCount++;
-      const evArr = normEvidence(p.evidence);
+      const evItems = normEvidence(p.evidence);
       const needEv = { weak: 1, medium: 1, strong: 2 }[claim] ?? 0;
-      if (evArr.length < needEv) {
+      if (evItems.length < needEv) {
         rejected.push({
           raw: p,
-          reason: `claim=${claim} 需要至少 ${needEv} 条 evidence 证据（写明来源与日期），当前 ${evArr.length} 条`,
+          reason: `claim=${claim} 需要至少 ${needEv} 条 evidence 证据（写明来源与日期），当前 ${evItems.length} 条`,
         });
         continue;
       }
+      // 铁律：让球盘档位封顶——让球线与水位已专门定价强弱差，公开强弱差情报通常已被线吸收
+      if (p.pool === "hhad" && TIER_RANK[claim] > TIER_RANK[hhadCapClaim]) {
+        rejected.push({
+          raw: p,
+          reason: `让球盘档位封顶 ${hhadCapClaim}，不接受 ${claim}：让球线与让球水位是市场为强弱差专门定价的产物，伤停/停赛/轮换等公开强弱差情报通常已被线吸收，在让球盘上贴 ${claim} 等于与最精细的定价工具对赌。请回胜平负盘核对方向，或按 ${hhadCapClaim} 档重新提交`,
+        });
+        continue;
+      }
+      // strong 硬门槛（脚本校验）：≥1 条 [官方] 信源且日期不早于盘口抓取日；
+      // 纯媒体多源转载 / 官方公告早于盘口（已被定价）→ 自动降级 medium
+      if (claim === "strong") {
+        const fetchDate =
+          typeof data.fetchedAt === "string" ? data.fetchedAt.slice(0, 10) : null;
+        const officialItems = evItems.filter((i) => i.src === "official");
+        if (!officialItems.length) {
+          downgradeFrom = "strong";
+          downgradeWhy =
+            "无 [官方] 信源：媒体转载/多源一致属证据完整度，不是边际，市场通常已完全定价";
+        } else if (fetchDate == null) {
+          downgradeFrom = "strong";
+          downgradeWhy = "数据文件缺 fetchedAt，无法核对官方证据是否晚于盘口抓取";
+        } else if (!officialItems.some((i) => i.date)) {
+          downgradeFrom = "strong";
+          downgradeWhy =
+            "官方信源未写日期（需 [官方] YYYY-MM-DD 一句话格式），无法核对新鲜度";
+        } else if (!officialItems.some((i) => i.date >= fetchDate)) {
+          downgradeFrom = "strong";
+          downgradeWhy = `官方信源日期早于盘口抓取日 ${fetchDate}（已被市场定价）`;
+        }
+        if (downgradeFrom) {
+          claim = "medium";
+          downgradeCount++;
+        }
+      }
       dev = claim === "none" ? 0 : ladder[claim];
       prob = pMkt + dev;
-      evidence = evArr;
+      evidence = evItems.map((i) => i.text);
       format = "claim";
     } else if (p.prob != null) {
       prob = Number(p.prob);
@@ -390,6 +461,14 @@ function runCalc() {
         continue;
       }
       dev = prob - pMkt;
+      // 让球盘封顶同样约束旧格式，防止绕过
+      if (p.pool === "hhad" && dev > ladder[hhadCapClaim] + 1e-9) {
+        rejected.push({
+          raw: p,
+          reason: `旧版 prob 在让球盘上的偏离 +${(dev * 100).toFixed(1)}pp 超过 hhad 封顶（${hhadCapClaim}=${ladderPp[hhadCapClaim]}pp）：让球线已专门定价强弱差，请回胜平负盘核对方向`,
+        });
+        continue;
+      }
       format = "legacy";
       legacyCount++;
     } else {
@@ -434,6 +513,8 @@ function runCalc() {
       status: "合格",
       format,
       claim,
+      claimDowngradedFrom: downgradeFrom,
+      downgradeWhy,
       evidence,
     };
     if (Math.abs(dev) > devCap) {
@@ -468,6 +549,10 @@ function runCalc() {
         tier,
         reason,
         pMin,
+        format,
+        claim,
+        claimDowngradedFrom: downgradeFrom,
+        downgradeWhy,
       });
     }
     records.push(record);
@@ -483,6 +568,13 @@ function runCalc() {
   console.log(
     `证据档位→偏离：weak +${ladderPp.weak}pp / medium +${ladderPp.medium}pp / strong +${ladderPp.strong}pp`
   );
+  console.log(
+    `让球盘档位封顶：hhad ≤ ${hhadCapClaim}(${ladderPp[hhadCapClaim]}pp)，strong 仅适用于胜平负盘`
+  );
+  if (poolConcWarn)
+    console.log(
+      `⚠ 候选结构偏差：${poolSub.hhad}/${poolTotal} 条候选押在让球盘。让球线是市场为强弱差专门定价的工具，高赔让球方向往往只是 EV 缺口最小、而不是证据最强的地方——回胜平负盘核对证据是否真的指向结果概率（2026-12-07 复盘教训）`
+    );
   if (legacyCount)
     console.log(
       `⚠ ${legacyCount} 条候选使用旧版自由 prob 格式：数值因模型而异，跨模型一致性差，请迁移到 claim 档位制（见 SKILL.md Step 4）`
@@ -490,6 +582,10 @@ function runCalc() {
   if (conflictCount)
     console.log(
       `⚠ ${conflictCount} 条候选同时提供 claim 与 prob：已按 claim 档位执行，prob 被忽略`
+    );
+  if (downgradeCount)
+    console.log(
+      `⚠ ${downgradeCount} 条 strong 候选未过「官方+新鲜」校验，已自动降级 medium：信源多=证据完整度，不是边际（详见单场评估行内标注）`
     );
   if (ladderPp.strong > devCapPp)
     console.log(
@@ -505,12 +601,14 @@ function runCalc() {
       const rows = g.rows
         .map((r) => `${r.pool} ${r.dir} ≥${(r.devNeed * 100).toFixed(1)}pp`)
         .join(" ｜ ");
-      const feas = g.rows.filter(
-        (r) => r.devNeed <= strongDev && r.devNeed <= devCap
-      );
+      const feas = g.rows.filter((r) => {
+        const capPp =
+          r.pool === "hhad" ? ladderPp[hhadCapClaim] : ladderPp.strong;
+        return r.devNeed <= capPp && r.devNeed <= devCap;
+      });
       console.log(`🧭 ${g.matchNumStr}：${rows}`);
       console.log(
-        `   档位制内可行方向（strong=${ladderPp.strong}pp、dev-cap=${devCapPp}pp）${feas.length}/${g.rows.length}` +
+        `   档位制内可行方向（had≤strong ${ladderPp.strong}pp、hhad≤${hhadCapClaim} ${ladderPp[hhadCapClaim]}pp、dev-cap=${devCapPp}pp）${feas.length}/${g.rows.length}` +
           (feas.length
             ? `：${feas.map((r) => `${r.pool} ${r.dir}`).join("、")}`
             : " ——本场无方向能过 EV 铁线，claim 直接给 none 弃盘")
@@ -527,10 +625,13 @@ function runCalc() {
       e.format === "claim"
         ? `档位${e.claim}`
         : `${e.dev >= 0 ? "+" : ""}${(e.dev * 100).toFixed(1)}pp`;
+    const dgNote = e.claimDowngradedFrom
+      ? `｜⚠ ${e.claimDowngradedFrom}已降级${e.claim}：${e.downgradeWhy}`
+      : "";
     console.log(
       `✅ ${e.desc}｜公允=${pct(e.pMkt)}(水位${e.margin.toFixed(3)}) 判断p=${pct(e.prob, 1)}(${devStr}) ` +
         `采信p=${pct(e.pUsed, 1)} EV=${pct(e.ev)}(主张${pct(e.evClaimed)}) 凯利=${pct(e.kelly)} → ${e.tier.label} ${e.tier.pct}%` +
-        `${singleStake >= 2 ? `（约${singleStake}元/单关参考）` : "（单关金额不足2元）"}；EV铁线需采信p≥${pct(e.pMin)}`
+        `${singleStake >= 2 ? `（约${singleStake}元/单关参考）` : "（单关金额不足2元）"}；EV铁线需采信p≥${pct(e.pMin)}${dgNote}`
     );
     console.log(`   理由：${e.reason}`);
   }
@@ -658,6 +759,9 @@ function runCalc() {
           minEv,
           mode: "claim-ladder",
           devLadderPp: ladderPp,
+          hhadCap: hhadCapClaim,
+          poolSubmissions: poolSub,
+          poolConcentrationWarning: poolConcWarn,
           candidates: records,
           combos: combos.map((c) => ({
             legs: c.legsSel.map((l) => l.match.matchNumStr),
@@ -793,6 +897,14 @@ function runCalibrate() {
   console.log(
     `\n等注单关 ROI 假设（每条候选 1 单位，非实际串关）：全部候选=${roi(samples)}｜铁律合格=${roi(samples.filter((s) => s.status === "合格"))}`
   );
+  const hadS = samples.filter((s) => s.pool === "had");
+  const hhadS = samples.filter((s) => s.pool === "hhad");
+  console.log(
+    `分池等注 ROI：had=${roi(hadS)}（n=${hadS.length}）｜hhad=${roi(hhadS)}（n=${hhadS.length}）`
+  );
+  console.log(
+    "→ hhad 长期跑输 had 就说明让球盘候选是「追逐高赔缺口」而非真边际，把候选结构往胜平负盘收缩。"
+  );
   console.log(
     "\n说明：样本量小时统计意义有限，累计 100+ 条再下结论；把结论写进「历史教训」，用于调整 --shrink 与 --dev-cap。"
   );
@@ -811,7 +923,7 @@ if (cmd === "fetch") {
   console.log(
     "用法:\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE]\n" +
-      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--dev-cap 20] [--min-hit 0.18] [--max-show 8] [--max-total N] [--no-save]\n" +
+      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--dev-cap 20] [--dev-ladder 8,12,16] [--hhad-cap weak|medium|strong] [--min-hit 0.18] [--max-show 8] [--max-total N] [--no-save]\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE"
   );
   process.exit(cmd ? 1 : 0);
