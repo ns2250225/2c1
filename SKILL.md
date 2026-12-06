@@ -3,6 +3,7 @@ name: sporttery-2c1
 version: 1.1.0
 display_name: 竞彩2串1 · 正EV选彩助手
 display_name_en: Sporttery 2C1 Positive-EV Picker
+when_to_use: '用户提到足彩、竞彩、2串1、二串一、串关、正EV、凯利公式、仓位管理，或想让你推荐今天/明天可买的竞彩比赛组合、输出竞彩分析报告、赛后复盘赛果并校准判断时使用。'
 description: '竞彩足球 2串1 正EV+凯利仓位选彩助手。只要用户提到足彩、竞彩、2串1、二串一、串关、今天/明天有什么比赛可以买、正EV、凯利公式、仓位管理，或想让你推荐竞彩比赛组合，就使用本 skill：从竞彩网官方 API 抓取当日可售赛事，AI 只提交证据档位（none/weak/medium/strong）与方向，概率数值由脚本固定映射，按"每场 EV>+8%、绝不串同一联赛、凯利仓位减半"三条铁律筛选，跨模型输出一致，输出可执行的 2串1 方案与弃盘清单。数据来自竞彩网官方接口（sporttery.cn）。'
 description_zh: '竞彩足球 2串1（二串一/串关）正EV选彩助手：抓取竞彩网官方 API 当日可售赛事，AI 只贴证据档位（none/weak/medium/strong）与方向、概率数值由脚本固定映射，按每场 EV>+8%、绝不串同一联赛、凯利仓位减半三条铁律筛选，输出可执行的 2串1 方案、注金与弃盘清单；用户提到足彩、竞彩、串关、正EV、凯利公式、仓位管理或让你推荐竞彩组合时使用。'
 description_en: 'Sporttery football 2-leg parlay (2C1) positive-EV picker that fetches sellable fixtures for the business day from the official sporttery.cn API. The AI only submits evidence-tier labels (none/weak/medium/strong) and directions — probability values are mapped deterministically by the script — and three non-negotiable rules apply: EV above +8% per leg, never two legs from the same league, and half-Kelly staking, yielding consistent output across models with actionable combos and a no-bet list.'
@@ -99,7 +100,7 @@ https://webapi.sporttery.cn/gateway/uniform/football/getMatchCalculatorV1.qry?ch
 
 **日期规则**：用户说"今天/明天/X月X号"一律指业务日 `businessDate`。未指定日期时默认当天。
 
-**反幻觉**：严禁编造球队、赛事、伤停、固定奖金、理论返还。API 缺什么就不写什么；无法访问 API 或当日无可售赛事时，如实告知并终止。
+**反幻觉**：严禁编造球队、赛事、伤停、固定奖金、理论返还。API 缺什么就不写什么；无法访问 API 或当日无可售赛事时，如实告知，**并按 Step 6 的「数据不可用降级报告」模板输出完整结构**——任何环境下都不允许只用一两句话终止，报告必须包含失败环节、错误详情、影响范围与下一步建议。
 
 ---
 
@@ -196,6 +197,35 @@ node <skill目录>/scripts/sporttery_2c1.mjs calc --data ./sporttery-matches-202
 ```
 
 注意「为什么这样买」必须写具体的证据与档位依据，禁止只写"看好主队"。
+
+### 数据不可用时的降级报告（任何环境都必须有详细输出）
+
+无法访问竞彩 API、当日无可售赛事、或证据检索（WebSearch）不可用时，**同样按报告结构输出完整 Markdown**，把不可用部分如实标注，禁止只用一两句话终止：
+
+```markdown
+# 竞彩 2串1 · 正EV 分析报告（数据不可用版）
+
+- 时间：2026-11-28 11:30（北京时间）｜业务日：2026-11-28｜银行库：4000 元
+- 数据状态：❌ 竞彩网官方数据获取失败（HTTP 502，重试 2 次均失败）
+
+## 失败详情
+- 失败环节：fetch（webapi.sporttery.cn）
+- 错误信息：<原始报错 / HTTP 状态码>
+- 影响范围：无固定奖金 → 无法计算公允概率/EV/凯利；本方法严禁脱离官方数据给出任何推荐组合
+- 证据检索：WebSearch 可用/不可用（如实说明）
+
+## 下一步
+- 稍后重跑 fetch；或从竞彩官网手动复制当日赛程与固定奖金粘贴给我，按同一流程分析
+
+## 方法论说明
+<一句话概述：每场 EV>+8%、绝不串同一联赛、凯利仓位减半；判断以证据档位提交、数值由脚本固定映射>
+
+## 风险提示
+固定奖金以出票时刻为准；串关需两场全部命中才返还；本分析不构成投注建议，量力而行。
+```
+
+- API 可达但**证据检索不可用**：候选全部按 `claim=none` 处理，输出正常结构报告 + "今日弃盘"，弃盘清单逐场写明"证据检索不可用，无信息增量，确定性弃盘"。
+- 报告无论哪种版本，都必须包含：时间/业务日/银行库头部、数据状态、逐项原因、下一步建议、风险提示。
 
 ---
 
