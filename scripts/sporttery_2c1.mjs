@@ -453,7 +453,7 @@ function runCalc() {
     if (p.pool === "hhad" && dev > hhadCap + 1e-9) {
       rejected.push({
         raw: p,
-        reason: `让球盘偏离封顶 ${hhadCapPp}pp，不接受 +${(dev * 100).toFixed(1)}pp：让球线与让球水位是市场为强弱差专门定价的产物，公开强弱差情报通常已被线吸收，在让球盘上给高偏离等于与最精细的定价工具对赌。请回胜平负盘核对方向，或降低偏离重新提交`,
+        reason: `让球盘偏离封顶 ${hhadCapPp}pp，不接受 +${(dev * 100).toFixed(1)}pp：让球线与让球水位是市场为强弱差专门定价的产物，公开强弱差情报通常已被线吸收。若该条证据只指向"谁赢"（结果证据），请改用胜平负盘提交；若证据确实指向净胜球边际（大胜/穿盘/守住盘口），请把 dev 压到封顶内重新提交`,
       });
       continue;
     }
@@ -569,7 +569,7 @@ function runCalc() {
   );
   if (poolConcWarn)
     console.log(
-      `⚠ 候选结构偏差：${poolSub.hhad}/${poolTotal} 条候选押在让球盘。让球线是市场为强弱差专门定价的工具，高赔让球方向往往只是 EV 缺口最小、而不是证据最强的地方——回胜平负盘核对证据是否真的指向结果概率（2026-12-07 复盘教训）`
+      `⚠ 候选结构提示：${poolSub.hhad}/${poolTotal} 条候选押在让球盘。逐条核对让球盘候选的证据——必须指向净胜球边际（大胜/穿盘/守住盘口），只指向"谁赢"的结果证据应改回胜平负盘；若每条都指向边际则属合法使用（2026-12-07 复盘教训）`
     );
   if (legacyCount)
     console.log(
@@ -897,7 +897,7 @@ function runCalibrate() {
     `分池等注 ROI：had=${roi(hadS)}（n=${hadS.length}）｜hhad=${roi(hhadS)}（n=${hhadS.length}）`
   );
   console.log(
-    "→ hhad 长期跑输 had 就说明让球盘候选是「追逐高赔缺口」而非真边际，把候选结构往胜平负盘收缩。"
+    "→ hhad 长期跑输 had：让球盘候选混入了结果证据，把结构收缩到「边际证据」场景；hhad 持平或跑赢：边际证据筛选有效，维持现结构。"
   );
   console.log(
     "\n说明：样本量小时统计意义有限，累计 100+ 条再下结论；把结论写进「历史教训」，用于调整 --shrink 与 --dev-cap。"
