@@ -9,8 +9,8 @@
 // 用法:
 //   node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history]
 //   node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08]
-//       [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--dev-rel-cap 0.5]
-//       [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save]
+//       [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16]
+//       [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save]
 //   node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]
 //   node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE
 
@@ -215,6 +215,15 @@ function marketMove(m, poolKey, pick, evDate, method) {
   out.driftSinceEvPp = drift * 100;
   out.tag = drift >= MOVE_PP ? "with" : drift <= -MOVE_PP ? "against" : "flat";
   return out;
+}
+
+// 让球盘方向语义：让球 ±1 盘的受让方一侧（让球 -1 的"负" = 客队不败；让球 +1 的"胜" = 主队不败）
+// 等价于胜平负盘的"让球方不胜"，是结果判断；其余让球盘方向（赢 2 球以上 / 恰赢 1 球等）是净胜球边际判断
+function hhadKind(pool, goalLine, pick) {
+  if (pool !== "hhad") return null;
+  const gl = Number(goalLine);
+  if ((gl === -1 && pick === "a") || (gl === 1 && pick === "h")) return "nolose";
+  return "margin";
 }
 
 const MOVE_LABEL = {
@@ -564,6 +573,13 @@ function runCalc() {
     hhadCapPp = ladderPp[capTier];
   }
   const hhadCap = hhadCapPp / 100;
+  // 不败方向单独封顶（默认 16pp）：它与胜平负盘定价的是同一件事（让球方胜不胜），不属于"净胜球边际"；
+  // 但 2026-12-07 复盘的教训正是在这个方向上用旧伤停新闻给高偏离，所以超过让球盘基础封顶的部分
+  // 必须过盘口走势硬门槛（证据早于开盘 / 盘口已顺势移动 / 无赔率历史可核对 → 拒收）
+  const noLoseCapPp = Number(arg("--nolose-cap", input.noLoseCap ?? 16));
+  if (!Number.isFinite(noLoseCapPp) || noLoseCapPp <= 0)
+    die("--nolose-cap 必须为正数（pp）；设为与 --hhad-cap 相同即关闭不败方向的额外空间");
+  const noLoseCap = noLoseCapPp / 100;
 
   const today = beijingDate();
   const fetchDate =
@@ -590,15 +606,22 @@ function runCalc() {
     if (!c.dropped && c.matchNumStr) prevByMatch.set(c.matchNumStr, c);
 
   // 候选池结构：让球盘过度集中 = "追逐高赔缺口"的结构性偏差（2026-12-07 复盘教训）
-  const poolSub = { had: 0, hhad: 0 };
+  const poolSub = { had: 0, hhad: 0, hhadNoLose: 0 };
   const dupCount = new Map();
   for (const p of picks) {
     if (p.pool === "had" || p.pool === "hhad") poolSub[p.pool]++;
+    if (
+      hhadKind(p.pool, byNum.get(p.matchNumStr)?.hhad?.goalLine, p.pick) === "nolose"
+    )
+      poolSub.hhadNoLose++;
     dupCount.set(p.matchNumStr, (dupCount.get(p.matchNumStr) ?? 0) + 1);
   }
   const poolTotal = poolSub.had + poolSub.hhad;
-  const poolConcWarn =
-    poolSub.hhad >= 3 && poolTotal > 0 && poolSub.hhad / poolTotal > 2 / 3;
+  const marginSub = poolSub.hhad - poolSub.hhadNoLose;
+  const marginConcWarn = marginSub >= 3 && marginSub / poolTotal > 2 / 3;
+  const noLoseConcWarn =
+    poolSub.hhadNoLose >= 3 && poolSub.hhadNoLose / poolTotal > 2 / 3;
+  const poolConcWarn = marginConcWarn || noLoseConcWarn;
 
   const gapTable = [];
   let legacyCount = 0;
@@ -659,7 +682,11 @@ function runCalc() {
             shrink > 0 ? Math.max(0, ((1 + minEv) / o - fair[dir]) / shrink) : Infinity;
           const capDev = Math.min(
             devCap,
-            poolKey === "hhad" ? hhadCap : Infinity,
+            poolKey !== "hhad"
+              ? Infinity
+              : hhadKind("hhad", m.hhad.goalLine, dir) === "nolose"
+                ? noLoseCap
+                : hhadCap,
             devRelCap * fair[dir]
           );
           gapRows.push({
@@ -705,9 +732,13 @@ function runCalc() {
     const pMkt = fair[p.pick];
     const pickLabel = { h: "胜", d: "平", a: "负" }[p.pick];
     const poolLabel = p.pool === "had" ? "胜平负" : `让球(${pool.goalLine})`;
-    const desc = `${m.matchNumStr} ${m.home} vs ${m.away} ${poolLabel}${pickLabel} @${odds.toFixed(2)}`;
+    const kind = hhadKind(p.pool, pool.goalLine, p.pick);
+    const noLoseLabel =
+      kind === "nolose" ? (p.pick === "h" ? "〔主队不败〕" : "〔客队不败〕") : "";
+    const desc = `${m.matchNumStr} ${m.home} vs ${m.away} ${poolLabel}${pickLabel}${noLoseLabel} @${odds.toFixed(2)}`;
     Object.assign(rec, {
       desc,
+      hhadKind: kind,
       goalLine: p.pool === "hhad" ? (num(pool.goalLine) ?? 0) : null,
       odds,
       pMkt,
@@ -793,9 +824,15 @@ function runCalc() {
       continue;
     }
     // 让球盘偏离封顶：让球线与水位已专门定价强弱差，公开强弱差情报通常已被线吸收
-    if (p.pool === "hhad" && dev > hhadCap + 1e-9) {
+    if (kind === "nolose" && dev > noLoseCap + 1e-9) {
       reject(
-        `让球盘偏离封顶 ${hhadCapPp}pp，不接受 +${(dev * 100).toFixed(1)}pp：让球线与让球水位是市场为强弱差专门定价的产物，公开强弱差情报通常已被线吸收。若该条证据只指向"谁赢"（结果证据），请改用胜平负盘提交；若证据确实指向净胜球边际（大胜/穿盘/守住盘口），请把 dev 压到封顶内重新提交`
+        `不败方向偏离封顶 ${noLoseCapPp}pp，不接受 +${(dev * 100).toFixed(1)}pp（--nolose-cap 可调）：该方向等价于"让球方胜率被高估了多少"，高于封顶的主张不接受`
+      );
+      continue;
+    }
+    if (kind === "margin" && dev > hhadCap + 1e-9) {
+      reject(
+        `让球盘净胜球方向偏离封顶 ${hhadCapPp}pp，不接受 +${(dev * 100).toFixed(1)}pp：让球线与让球水位是市场为强弱差专门定价的产物，公开强弱差情报通常已被线吸收。若该条证据只指向"谁赢/谁不败"（结果证据），请改用胜平负盘或让球 ±1 盘的不败方向提交；若证据确实指向净胜球边际（大胜/穿盘/恰赢一球），请把 dev 压到封顶内重新提交`
       );
       continue;
     }
@@ -855,6 +892,21 @@ function runCalc() {
       : null;
     const mv = marketMove(m, p.pool, p.pick, evDate, devigMethod);
     rec.marketMove = mv;
+    // 不败方向超过让球盘基础封顶的部分：证据必须尚未被定价，且必须有赔率历史可核对
+    if (kind === "nolose" && dev > hhadCap + 1e-9) {
+      let gate = null;
+      if (!mv?.tag) gate = "本场无赔率变动历史可核对（fetch 未抓到），无法确认证据未被定价";
+      else if (mv.tag === "priced-at-open")
+        gate = `最新证据日期 ${evDate} 早于开盘时间 ${mv.openAt.slice(0, 16)}，初盘已包含该信息`;
+      else if (mv.tag === "with")
+        gate = `证据日期 ${evDate} 之后盘口已朝该方向移动 ${signed(mv.driftSinceEvPp)}pp，证据已被定价`;
+      if (gate) {
+        reject(
+          `不败方向 dev=+${(dev * 100).toFixed(1)}pp 超过 ${hhadCapPp}pp 的部分须过盘口走势门槛：${gate} → 拒收。把 dev 压到 ${hhadCapPp}pp 内可重新提交（2026-12-07 复盘教训：旧伤停新闻在不败方向给高偏离）`
+        );
+        continue;
+      }
+    }
     let devWarn = null;
     if (dev > 1e-9 && mv?.tag) {
       if (mv.tag === "priced-at-open")
@@ -926,15 +978,19 @@ function runCalc() {
     console.log(`⚠ 距抓取已 ${ageH} 小时，固定奖金可能已漂移，出票前请重新 fetch 核对`);
   }
   console.log(
-    `去水：${devigMethod === "shin" ? "Shin 法" : "比例法"}｜偏离硬上限 ±${devCapPp}pp、且不超过公允概率的 ${Math.round(devRelCap * 100)}%｜让球盘封顶 ${hhadCapPp}pp｜长赔防护：公允概率 <${pct(minFair, 0)} 的方向不接受`
+    `去水：${devigMethod === "shin" ? "Shin 法" : "比例法"}｜偏离硬上限 ±${devCapPp}pp、且不超过公允概率的 ${Math.round(devRelCap * 100)}%｜让球盘封顶 ${hhadCapPp}pp（±1 盘不败方向 ${noLoseCapPp}pp，超 ${hhadCapPp}pp 须过盘口走势门槛）｜长赔防护：公允概率 <${pct(minFair, 0)} 的方向不接受`
   );
   if (!picks.length)
     console.log(
       "picks 为空：今日没有任何场次检索到可核验的信息增量 → 今日弃盘（弃盘本身就是纪律）。"
     );
-  if (poolConcWarn)
+  if (marginConcWarn)
     console.log(
-      `⚠ 候选结构提示：${poolSub.hhad}/${poolTotal} 条候选押在让球盘。逐条核对让球盘候选的证据——必须指向净胜球边际（大胜/穿盘/守住盘口），只指向"谁赢"的结果证据应改回胜平负盘；若每条都指向边际则属合法使用（2026-12-07 复盘教训）`
+      `⚠ 候选结构提示：${marginSub}/${poolTotal} 条候选押在让球盘的净胜球方向。逐条核对证据——必须指向净胜球边际（大胜/穿盘/恰赢一球），只指向"谁赢/谁不败"的结果证据应改回胜平负盘或不败方向；若每条都指向边际则属合法使用（2026-12-07 复盘教训）`
+    );
+  if (noLoseConcWarn)
+    console.log(
+      `⚠ 候选结构提示：${poolSub.hhadNoLose}/${poolTotal} 条候选押在让球盘的不败方向。逐条核对——每条证据都必须是"让球方被高估"的盘外信息且尚未被定价；不要因为不败腿命中率高就把无关证据往这里放（2026-12-07 复盘：5 条候选里 3 条"让球(+1)"全部来自已被定价的伤停旧闻）`
     );
   if (legacyCount)
     console.log(
@@ -1163,6 +1219,7 @@ function runCalc() {
           mode: "model-dev",
           devLadderPp: ladderPp,
           hhadCapPp,
+          noLoseCapPp,
           poolSubmissions: poolSub,
           poolConcentrationWarning: poolConcWarn,
           candidates: [...records, ...carried],
@@ -1546,11 +1603,20 @@ function runCalibrate() {
   );
   const hadS = samples.filter((s) => s.pool === "had");
   const hhadS = samples.filter((s) => s.pool === "hhad");
+  // 旧快照没有 hhadKind 字段，按让球线与方向现算
+  const kindOf = (x) => x.hhadKind ?? hhadKind(x.pool, x.goalLine, x.pick);
+  const noLoseS = hhadS.filter((x) => kindOf(x) === "nolose");
+  const marginS = hhadS.filter((x) => kindOf(x) === "margin");
+  const hitRate = (list) =>
+    list.length ? pct(sum(list, (x) => x.hit) / list.length, 1) : "n/a";
   console.log(
-    `分池等注 ROI：had=${roi(hadS)}（n=${hadS.length}）｜hhad=${roi(hhadS)}（n=${hhadS.length}）`
+    `分池等注 ROI：had=${roi(hadS)}（n=${hadS.length}）｜hhad 不败方向=${roi(noLoseS)}（n=${noLoseS.length}，命中 ${hitRate(noLoseS)}）｜hhad 净胜球方向=${roi(marginS)}（n=${marginS.length}，命中 ${hitRate(marginS)}）`
   );
   console.log(
-    "→ hhad 长期跑输 had：让球盘候选混入了结果证据，把结构收缩到「边际证据」场景；hhad 持平或跑赢：边际证据筛选有效，维持现结构。"
+    "→ 净胜球方向长期跑输 had：混入了结果证据，收缩到「边际证据」场景；持平或跑赢：边际证据筛选有效。"
+  );
+  console.log(
+    "→ 不败方向长期跑输 had，或实际命中明显低于采信预期：超过 12pp 的偏离没有兑现，把 --nolose-cap 调回 12；持平或跑赢：维持。"
   );
 
   // 串关层面：实际命中率 vs 预测命中率（用户真正买的是串关）
@@ -1599,7 +1665,7 @@ if (cmd === "fetch") {
   console.log(
     "用法:\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history]\n" +
-      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE]\n" +
+      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE]\n" +
       "  node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE"
   );
