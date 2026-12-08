@@ -21,6 +21,12 @@
     { "matchNumStr": "周六011", "pool": "hhad", "pick": "a", "dev": 14,
       "evidence": ["[官方] 2026-12-06 主队官网公告：核心前锋与主力后腰本轮同时停赛 https://example.com/home-suspension"],
       "reason": "主队是让球方（让球 -1），今天的官方停赛公告指向「主队赢不了」而非「客队一定赢」——结果证据走不败方向（让球(-1)负＝客队不败）；公告后盘口尚未移动，故给到 14pp（不败方向封顶 16pp，超 12pp 须过盘口走势门槛）" },
+    { "matchNumStr": "周六015", "pool": "had", "pick": "h", "dev": 13,
+      "evidence": [
+        "[官方] 2026-12-06 客队官网伤停公告：主力门将与队长中卫本轮同时缺阵 https://example.com/away-injury",
+        "[媒体] 2026-12-06 当地媒体：客队三天后有保级关键战，主帅确认本场大面积轮换 https://example.com/away-rotation"
+      ],
+      "reason": "正路通道示例：主队是公允 ≥60% 的热门，证据来自对称筛查里单独查弱队一方——对手关键位置缺阵+确认轮换，两条同向且是今天的、盘口未动；反面：已查主队本周无欧战、无核心缺阵（未命中正路否决清单）。结果证据走胜平负热门胜，脚本按正路通道（单腿线 +4%）评估" },
     { "matchNumStr": "周六022", "pool": "had", "pick": "h", "claim": "medium",
       "evidence": ["[媒体] 2026-12-04 队报：主队新帅上任后改打三中卫 https://example.com/lequipe"],
       "reason": "旧 claim 格式兼容示例：medium 按固定阶梯映射为 dev=+12pp，建议迁移到 dev 字段" }

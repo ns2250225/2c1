@@ -11,6 +11,7 @@
 //   node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08]
 //       [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16]
 //       [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save]
+//       [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off]
 //   node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]
 //   node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE
 
@@ -226,6 +227,30 @@ function hhadKind(pool, goalLine, pick) {
   return "margin";
 }
 
+// 正路 / 逆正路判定（2026-06~12 官方收盘 1917 场回测：胜平负热门方公允 ≥60% 的方向命中 70.4%、等注 ROI −7.7%，
+// 但按 EV>+8% 铁线折算需要 16pp 以上的偏离才能过线——dev≤12pp 时 1159 个正路方向 0 个可过线，
+// 候选被结构性推向公允 20%~40% 的反热门方向；而对公允 ≥60% 的热门唱反调，「热门不胜」只有 22%~36%）
+//   fav      ：胜平负盘、该场热门方（主/客中公允较高者）且公允 ≥ 下限 → 正路通道
+//   anti-fav ：该场存在公允 ≥ 下限的热门，而本方向在热门赢球时必输（胜平负的平/冷门胜、让球 ±1 盘的不败方向）
+function favInfo(m, method) {
+  const f = poolFair(m?.had, method);
+  if (!f) return null;
+  const dir = f.h >= f.a ? "h" : "a";
+  return { dir, fair: f[dir] };
+}
+
+function laneOf(fav, favMinFair, pool, goalLine, pick) {
+  if (!fav || !(fav.fair >= favMinFair)) return null;
+  if (pool === "had") return pick === fav.dir ? "fav" : "anti-fav";
+  if (hhadKind(pool, goalLine, pick) === "nolose") {
+    const giver = Number(goalLine) < 0 ? "h" : "a"; // 让球方
+    return giver === fav.dir ? "anti-fav" : null;
+  }
+  return null;
+}
+
+const LANE_LABEL = { fav: "〔正路〕", "anti-fav": "〔逆正路〕" };
+
 const MOVE_LABEL = {
   "priced-at-open": "证据早于开盘",
   with: "顺势(盘口已朝该方向动)",
@@ -329,6 +354,9 @@ async function fetchHistory(matchId) {
 async function fetchMatches() {
   const date = arg("--date", beijingDate());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) die("--date 需要 YYYY-MM-DD 格式");
+  const favMinFair = Number(arg("--fav-min-fair", 0.6));
+  if (!Number.isFinite(favMinFair) || favMinFair <= 0 || favMinFair >= 1)
+    die("--fav-min-fair 必须在 0~1 之间");
   const value = await getJson(API_URL, "竞彩网赛事 API ");
   const days = value?.matchInfoList ?? [];
 
@@ -430,6 +458,7 @@ async function fetchMatches() {
       "单关/标记"
   );
   const fmt = (x) => (x == null ? "-" : x.toFixed(2));
+  let favCount = 0;
   for (const m of matches) {
     const teams = `${m.home} vs ${m.away}`;
     const hadText = m.had
@@ -452,6 +481,11 @@ async function fetchMatches() {
     if (m.hhad?.allUp === false) marks.push("让球不可串");
     if (m.hhad && m.hhad.goalLine != null && Math.abs(m.hhad.goalLine) >= 3)
       marks.push("⚠深盘");
+    const fav = favInfo(m, "shin");
+    if (fav && fav.fair >= favMinFair) {
+      favCount++;
+      marks.push(`正路候选(${fav.dir === "h" ? "主" : "客"}胜 公允${pct(fav.fair, 0)})`);
+    }
     console.log(
       m.matchNumStr.padEnd(9) +
         m.matchTime.padEnd(7) +
@@ -468,6 +502,9 @@ async function fetchMatches() {
   ).length;
   console.log(
     `\n说明：「单关」列为该玩法是否开售单关（来自 poolList）；让球线绝对值≥3 的深盘场次已标 ⚠（基础规则默认排除，共 ${deepCount} 场）。`
+  );
+  console.log(
+    `「正路候选」= 胜平负热门方公允概率 ≥${pct(favMinFair, 0)}（共 ${favCount} 场）：这些场次第一段筛查必须加查弱队一方的伤停/轮换与热门方自身的轮换/战意/赛程（SKILL.md Step 4）；证据支持热门时走正路通道，反热门方向须过逆正路门槛。标记本身不是 evidence。`
   );
 
   const withHistory = matches.filter((m) => m.history);
@@ -580,6 +617,26 @@ function runCalc() {
   if (!Number.isFinite(noLoseCapPp) || noLoseCapPp <= 0)
     die("--nolose-cap 必须为正数（pp）；设为与 --hhad-cap 相同即关闭不败方向的额外空间");
   const noLoseCap = noLoseCapPp / 100;
+  // 正路通道：胜平负热门方（公允 ≥ favMinFair）单腿 EV 线降到 favMinEv（两条 +4% 的腿串起来整串 EV 仍 >+8%）。
+  // 现行 +8% 单腿线叠加 λ 收缩后，热门方向需要 16pp 以上的偏离，普通证据永远过不了线，候选只剩低命中方向
+  const favMinEv = Number(arg("--fav-min-ev", input.favMinEv ?? 0.04));
+  if (!Number.isFinite(favMinEv) || favMinEv <= 0 || favMinEv >= 1)
+    die("--fav-min-ev 必须在 0~1 之间（如 0.04；设为与 --min-ev 相同即关闭正路通道）");
+  const favMinFair = Number(arg("--fav-min-fair", input.favMinFair ?? 0.6));
+  if (!Number.isFinite(favMinFair) || favMinFair <= 0 || favMinFair >= 1)
+    die("--fav-min-fair 必须在 0~1 之间（正路通道的公允概率下限，默认 0.6）");
+  const laneOpen = favMinEv < minEv - 1e-12;
+  const favEvLine = laneOpen ? favMinEv : minEv;
+  // 含正路腿的串关仓位封顶：短赔下凯利值对概率误差极敏感（奖金 1.25 时 p 差 1pp，凯利差 5pp）
+  const favStakeCap = Number(arg("--fav-stake-cap", input.favStakeCap ?? 1));
+  if (!Number.isFinite(favStakeCap) || favStakeCap <= 0)
+    die("--fav-stake-cap 必须为正数（含正路腿的串关仓位上限，单位 %）");
+  // 逆正路硬门槛：对公允 ≥ favMinFair 的热门唱反调，证据必须尚未被定价（off = 退回仅警告）
+  const antiFavGateRaw = String(
+    arg("--anti-fav-gate", input.antiFavGate ?? "on")
+  ).toLowerCase();
+  if (!["on", "off"].includes(antiFavGateRaw)) die("--anti-fav-gate 只支持 on 或 off");
+  const antiFavGate = antiFavGateRaw === "on";
 
   const today = beijingDate();
   const fetchDate =
@@ -607,6 +664,7 @@ function runCalc() {
 
   // 候选池结构：让球盘过度集中 = "追逐高赔缺口"的结构性偏差（2026-12-07 复盘教训）
   const poolSub = { had: 0, hhad: 0, hhadNoLose: 0 };
+  const laneSub = { fav: 0, antiFav: 0 };
   const dupCount = new Map();
   for (const p of picks) {
     if (p.pool === "had" || p.pool === "hhad") poolSub[p.pool]++;
@@ -615,6 +673,12 @@ function runCalc() {
     )
       poolSub.hhadNoLose++;
     dupCount.set(p.matchNumStr, (dupCount.get(p.matchNumStr) ?? 0) + 1);
+    const pm = byNum.get(p.matchNumStr);
+    const ln = pm
+      ? laneOf(favInfo(pm, devigMethod), favMinFair, p.pool, pm.hhad?.goalLine, p.pick)
+      : null;
+    if (ln === "fav") laneSub.fav++;
+    else if (ln === "anti-fav") laneSub.antiFav++;
   }
   const poolTotal = poolSub.had + poolSub.hhad;
   const marginSub = poolSub.hhad - poolSub.hhadNoLose;
@@ -622,6 +686,8 @@ function runCalc() {
   const noLoseConcWarn =
     poolSub.hhadNoLose >= 3 && poolSub.hhadNoLose / poolTotal > 2 / 3;
   const poolConcWarn = marginConcWarn || noLoseConcWarn;
+  const antiFavConcWarn =
+    laneSub.antiFav >= 3 && laneSub.antiFav / Math.max(1, picks.length) > 2 / 3;
 
   const gapTable = [];
   let legacyCount = 0;
@@ -678,8 +744,13 @@ function runCalc() {
         if (!fair) continue;
         for (const dir of DIRS) {
           const o = num(m[poolKey][dir]);
+          const gapLine =
+            laneOf(favInfo(m, devigMethod), favMinFair, poolKey, m.hhad?.goalLine, dir) ===
+            "fav"
+              ? favEvLine
+              : minEv;
           const devNeed =
-            shrink > 0 ? Math.max(0, ((1 + minEv) / o - fair[dir]) / shrink) : Infinity;
+            shrink > 0 ? Math.max(0, ((1 + gapLine) / o - fair[dir]) / shrink) : Infinity;
           const capDev = Math.min(
             devCap,
             poolKey !== "hhad"
@@ -735,10 +806,17 @@ function runCalc() {
     const kind = hhadKind(p.pool, pool.goalLine, p.pick);
     const noLoseLabel =
       kind === "nolose" ? (p.pick === "h" ? "〔主队不败〕" : "〔客队不败〕") : "";
-    const desc = `${m.matchNumStr} ${m.home} vs ${m.away} ${poolLabel}${pickLabel}${noLoseLabel} @${odds.toFixed(2)}`;
+    const fav = favInfo(m, devigMethod);
+    const lane = laneOf(fav, favMinFair, p.pool, pool.goalLine, p.pick);
+    const evLine = lane === "fav" ? favEvLine : minEv;
+    const desc = `${m.matchNumStr} ${m.home} vs ${m.away} ${poolLabel}${pickLabel}${noLoseLabel}${LANE_LABEL[lane] ?? ""} @${odds.toFixed(2)}`;
     Object.assign(rec, {
       desc,
       hhadKind: kind,
+      lane,
+      favDir: fav?.dir ?? null,
+      favFair: fav?.fair ?? null,
+      evLine,
       goalLine: p.pool === "hhad" ? (num(pool.goalLine) ?? 0) : null,
       odds,
       pMkt,
@@ -892,6 +970,29 @@ function runCalc() {
       : null;
     const mv = marketMove(m, p.pool, p.pick, evDate, devigMethod);
     rec.marketMove = mv;
+    // 逆正路硬门槛：本方向在热门赢球时必输，而该热门公允 ≥ 下限（实测「热门不胜」仅 22%~36%）。
+    // 对强热门唱反调的证据多是名气大的球队的公开伤停，通常已被定价 → 必须能用赔率历史证明尚未定价
+    if (lane === "anti-fav" && antiFavGate && dev > 1e-9) {
+      let gate = null;
+      if (!mv?.tag) gate = "本场无赔率变动历史可核对（fetch 未抓到），无法确认证据未被定价";
+      else if (mv.tag === "priced-at-open")
+        gate = `最新证据日期 ${evDate} 早于开盘时间 ${mv.openAt.slice(0, 16)}，初盘已包含该信息`;
+      else if (mv.tag === "with")
+        gate = `证据日期 ${evDate} 之后盘口已朝该方向移动 ${signed(mv.driftSinceEvPp)}pp，证据已被定价`;
+      if (gate) {
+        reject(
+          `逆正路门槛：本场热门方（${fav.dir === "h" ? "主" : "客"}队）公允胜率 ${pct(fav.fair, 1)} ≥ ${pct(favMinFair, 0)}，该方向在热门赢球时必输，证据必须尚未被定价——${gate} → 拒收（下调 dev 不能通过：只有今天刚出、盘口还没反应的信息才能对强热门唱反调；--anti-fav-gate off 可退回仅警告）`
+        );
+        continue;
+      }
+    }
+    // 正路通道的 EV 线已放宽，盘口不能在退：证据之后热门方公允概率下降 = 市场不认可或另有反向信息
+    if (lane === "fav" && laneOpen && dev > 1e-9 && mv?.tag === "against") {
+      reject(
+        `正路通道：证据日期 ${evDate} 之后盘口反向移动 ${signed(mv.driftSinceEvPp)}pp（热门在退盘），市场不认可该证据或另有反向信息 → 通道拒收`
+      );
+      continue;
+    }
     // 不败方向超过让球盘基础封顶的部分：证据必须尚未被定价，且必须有赔率历史可核对
     if (kind === "nolose" && dev > hhadCap + 1e-9) {
       let gate = null;
@@ -933,9 +1034,9 @@ function runCalc() {
     if (devWarn) warnCount++;
     rec.devWarn = devWarn;
 
-    if (ev <= minEv) {
+    if (ev <= evLine) {
       reject(
-        `采信p后 EV=${pct(ev)} 未过 +${minEv * 100}% 铁线（主张EV=${pct(evClaimed)}，公允 ${pct(pMkt)}），弃盘。不要为过线上调 dev——证据不变而上调会被拒收`
+        `采信p后 EV=${pct(ev)} 未过 +${+(evLine * 100).toFixed(2)}% ${lane === "fav" && laneOpen ? "正路通道线" : "铁线"}（主张EV=${pct(evClaimed)}，公允 ${pct(pMkt)}），弃盘。不要为过线上调 dev——证据不变而上调会被拒收`
       );
       continue;
     }
@@ -967,6 +1068,8 @@ function runCalc() {
       claim,
       devWarn,
       mv,
+      lane,
+      evLine,
     });
   }
 
@@ -980,6 +1083,11 @@ function runCalc() {
   console.log(
     `去水：${devigMethod === "shin" ? "Shin 法" : "比例法"}｜偏离硬上限 ±${devCapPp}pp、且不超过公允概率的 ${Math.round(devRelCap * 100)}%｜让球盘封顶 ${hhadCapPp}pp（±1 盘不败方向 ${noLoseCapPp}pp，超 ${hhadCapPp}pp 须过盘口走势门槛）｜长赔防护：公允概率 <${pct(minFair, 0)} 的方向不接受`
   );
+  console.log(
+    laneOpen
+      ? `正路通道：胜平负热门方公允 ≥${pct(favMinFair, 0)} 的方向单腿 EV 线 +${+(favEvLine * 100).toFixed(2)}%（整串 EV 仍须 >+${minEv * 100}%），证据后盘口逆势即拒收，含正路腿的串关仓位封顶 ${favStakeCap}%｜逆正路门槛：${antiFavGate ? `对公允 ≥${pct(favMinFair, 0)} 的热门唱反调，证据须尚未被定价，否则拒收` : "已关闭（仅警告）"}`
+      : `正路通道：已关闭（--fav-min-ev ≥ --min-ev）｜逆正路门槛：${antiFavGate ? "开启" : "已关闭（仅警告）"}`
+  );
   if (!picks.length)
     console.log(
       "picks 为空：今日没有任何场次检索到可核验的信息增量 → 今日弃盘（弃盘本身就是纪律）。"
@@ -991,6 +1099,10 @@ function runCalc() {
   if (noLoseConcWarn)
     console.log(
       `⚠ 候选结构提示：${poolSub.hhadNoLose}/${poolTotal} 条候选押在让球盘的不败方向。逐条核对——每条证据都必须是"让球方被高估"的盘外信息且尚未被定价；不要因为不败腿命中率高就把无关证据往这里放（2026-12-07 复盘：5 条候选里 3 条"让球(+1)"全部来自已被定价的伤停旧闻）`
+    );
+  if (antiFavConcWarn)
+    console.log(
+      `⚠ 候选结构提示：${laneSub.antiFav}/${picks.length} 条候选是逆正路方向（对公允 ≥${pct(favMinFair, 0)} 的热门唱反调；正路 ${laneSub.fav} 条）。这类方向基础命中只有 22%~36%，热门一赢全输——逐条核对证据是否真的尚未被定价，并检查检索是否只查了热门队的伤停而没查弱队一方（SKILL.md Step 4 对称筛查）`
     );
   if (legacyCount)
     console.log(
@@ -1034,14 +1146,18 @@ function runCalc() {
     `== 单场候选评估（采信p = 公允 + λ×偏离，λ=${shrink}；EV/凯利/仓位一律按采信p计算） ==`
   );
   for (const e of evaluated) {
-    const singleStake = stakeOf(e.tier.pct, bankroll);
+    // 正路腿的单关参考仓位同样封顶（串关封顶的 2 倍）：短赔凯利值虚高，不按原表给大仓
+    const singleCapped =
+      e.lane === "fav" && laneOpen && e.tier.pct > favStakeCap * 2;
+    const singlePct = singleCapped ? favStakeCap * 2 : e.tier.pct;
+    const singleStake = stakeOf(singlePct, bankroll);
     const devStr =
       e.format === "claim"
         ? `旧档位${e.claim}`
         : `${signed(e.dev * 100)}pp`;
     console.log(
       `✅ ${e.desc}｜公允=${pct(e.pMkt)}(水位${e.margin.toFixed(3)}) 判断p=${pct(e.prob, 1)}(${devStr}) ` +
-        `采信p=${pct(e.pUsed, 1)} EV=${pct(e.ev)}(主张${pct(e.evClaimed)}) 凯利=${pct(e.kelly)} → ${e.tier.label} ${e.tier.pct}%` +
+        `采信p=${pct(e.pUsed, 1)} EV=${pct(e.ev)}(主张${pct(e.evClaimed)}${e.lane === "fav" && laneOpen ? `，正路线+${+(e.evLine * 100).toFixed(2)}%` : ""}) 凯利=${pct(e.kelly)} → ${e.tier.label} ${singlePct}%${singleCapped ? "(正路腿封顶)" : ""}` +
         `${singleStake >= 2 ? `（约${singleStake}元/单关参考）` : "（单关金额不足2元）"}`
     );
     if (e.mv)
@@ -1067,6 +1183,7 @@ function runCalc() {
   const sameLeagueSkipped = [];
   let underfunded = 0;
   let belowHit = 0;
+  let belowEv = 0;
   const k = evaluated.length;
   const pickIdx = (n, size, start, acc, push) => {
     if (acc.length === size) return push(acc);
@@ -1086,15 +1203,24 @@ function runCalc() {
       return;
     }
     const ev = P * O - 1;
+    if (ev <= minEv) {
+      belowEv++; // 铁律二在串关层面兜底：含正路腿的组合整串 EV 也必须过线
+      return;
+    }
     const kelly = (O * P - 1) / (O - 1);
     const tier = tierOf(kelly);
-    const pctValue = Math.min(tier.pct / 2, PCT_CAP_PARLAY); // 铁律三：凯利仓位减半
+    const hasFavLane = laneOpen && legsSel.some((l) => l.lane === "fav");
+    const basePct = Math.min(tier.pct / 2, PCT_CAP_PARLAY); // 铁律三：凯利仓位减半
+    const pctValue = hasFavLane ? Math.min(basePct, favStakeCap) : basePct;
+    const favCapped = hasFavLane && pctValue < basePct;
     const stake = stakeOf(pctValue, bankroll);
     const sameArch = legsSel.every(
       (l) => l.pool === legsSel[0].pool && l.pick === legsSel[0].pick
     );
     if (stake >= 2)
-      combos.push({ legsSel, O, P, ev, kelly, tier, pctValue, stake, sameArch });
+      combos.push({
+        legsSel, O, P, ev, kelly, tier, pctValue, stake, sameArch, hasFavLane, favCapped,
+      });
     else underfunded++;
   });
 
@@ -1141,9 +1267,10 @@ function runCalc() {
       );
       console.log(
         `     综合奖金=${c.O.toFixed(2)} 串关命中率=${pct(c.P, 1)} 串关EV=${pct(c.ev)} 串关凯利=${pct(c.kelly)}` +
-          ` → ${c.tier.label}半仓 ${c.pctValue}% = ${c.stake} 元｜理论返还 ${ret} 元｜最坏亏损 ${c.stake} 元`
+          ` → ${c.tier.label}半仓 ${c.pctValue}%${c.favCapped ? `（含正路腿，仓位封顶 ${favStakeCap}%）` : ""} = ${c.stake} 元｜理论返还 ${ret} 元｜最坏亏损 ${c.stake} 元`
       );
-      if (c.sameArch)
+      // 全部为正路腿的组合天然同为"胜平负热门胜"，跨联赛下不属于同构盘口风险，不重复提示
+      if (c.sameArch && !c.legsSel.every((l) => l.lane === "fav"))
         console.log(
           `     ⚠ 两腿为同玩法同方向（同构盘口），市场误读会一起错，请复核`
         );
@@ -1172,6 +1299,10 @@ function runCalc() {
   if (belowHit)
     console.log(
       `（另有 ${belowHit} 个组合因串关命中率低于 ${pct(minHit, 0)} 被过滤，--min-hit 可调）`
+    );
+  if (belowEv)
+    console.log(
+      `（另有 ${belowEv} 个组合整串 EV 未过 +${minEv * 100}% 被过滤：正路腿单腿线放宽后，铁律二在串关层面兜底）`
     );
   if (underfunded)
     console.log(
@@ -1220,6 +1351,11 @@ function runCalc() {
           devLadderPp: ladderPp,
           hhadCapPp,
           noLoseCapPp,
+          favMinEv: favEvLine,
+          favMinFair,
+          favStakeCapPct: favStakeCap,
+          antiFavGate,
+          laneSubmissions: laneSub,
           poolSubmissions: poolSub,
           poolConcentrationWarning: poolConcWarn,
           candidates: [...records, ...carried],
@@ -1240,6 +1376,7 @@ function runCalc() {
             stakePct: c.pctValue,
             stake: c.stake,
             sameArch: c.sameArch,
+            hasFavLane: c.hasFavLane,
             starred: !!c.starred,
           })),
           runs,
@@ -1425,12 +1562,22 @@ function runCalibrate() {
         const fairClose = poolFair(cl, method);
         if (fairClose) clv = fairClose[c.pick] - c.pMkt;
       }
+      // 正路 / 逆正路归类：新快照直接带 lane / favDir；旧快照用胜平负收盘价现算热门方
+      const favClose = r.closing?.had ? favInfo({ had: r.closing.had }, method) : null;
+      const lane =
+        "lane" in c
+          ? c.lane
+          : laneOf(favClose, doc.favMinFair ?? 0.6, c.pool, c.goalLine, c.pick);
+      const favDir = c.favDir ?? favClose?.dir ?? null;
+      const hadActual = outcomeOf(r.score, "had", 0);
       samples.push({
         ...c,
         businessDate: doc.businessDate,
         actual,
         hit: actual === c.pick ? 1 : 0,
         clv,
+        lane: lane ?? null,
+        favWon: favDir ? (hadActual === favDir ? 1 : 0) : null,
       });
     }
     // 串关层面：用快照里的组合 + 赛果算实际命中
@@ -1619,6 +1766,39 @@ function runCalibrate() {
     "→ 不败方向长期跑输 had，或实际命中明显低于采信预期：超过 12pp 的偏离没有兑现，把 --nolose-cap 调回 12；持平或跑赢：维持。"
   );
 
+  // 正路 / 逆正路分组：候选是不是被结构性推向反热门方向、正路通道有没有跑输
+  console.log(
+    "\n正路 / 逆正路分组（正路 = 胜平负热门方且公允 ≥ 下限；逆正路 = 存在这样的热门而本方向在它赢球时必输）："
+  );
+  for (const [key, label] of [
+    ["fav", "正路"],
+    ["anti-fav", "逆正路"],
+    [null, "其他"],
+  ]) {
+    const g = samples.filter((s) => (s.lane ?? null) === key);
+    if (!g.length) {
+      console.log(`  ${label}：n=0`);
+      continue;
+    }
+    console.log(
+      `  ${label}：n=${g.length} 实际命中 ${sum(g, (s) => s.hit)}（${hitRate(g)}）｜市场预期 ${sum(g, (s) => s.pMkt).toFixed(1)}｜采信预期 ${sum(g, (s) => s.pUsed).toFixed(1)}｜等注ROI ${roi(g)}`
+    );
+  }
+  const favKnown = samples.filter((s) => s.favWon != null);
+  if (favKnown.length) {
+    const won = favKnown.filter((s) => s.favWon === 1);
+    const lost = favKnown.filter((s) => s.favWon === 0);
+    console.log(
+      `  正路打出（热门方赢球）的场次：n=${won.length} 我方命中 ${hitRate(won)}｜热门方未赢的场次：n=${lost.length} 我方命中 ${hitRate(lost)}`
+    );
+  }
+  console.log(
+    "→ 候选长期集中在逆正路、且「正路打出」场次里命中接近 0：检索只查到了热门方的利空，回到 Step 4 做对称筛查。"
+  );
+  console.log(
+    "→ 正路组实际命中长期低于市场预期，或等注 ROI 明显差于其他组：放宽的 EV 线没有兑现，--fav-min-ev 调回 0.08 关闭通道；逆正路组跑输则维持 --anti-fav-gate on。"
+  );
+
   // 串关层面：实际命中率 vs 预测命中率（用户真正买的是串关）
   if (parlays.length) {
     console.log("\n串关层面（快照中的组合 × 实际赛果）：");
@@ -1665,7 +1845,7 @@ if (cmd === "fetch") {
   console.log(
     "用法:\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history]\n" +
-      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE]\n" +
+      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off]\n" +
       "  node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE"
   );
