@@ -145,16 +145,19 @@ git clone https://github.com/ns2250225/2c1.git ~/.claude/skills/sporttery-2c1
 也可以用打包好的 zip 安装（不需要 git）：在仓库根目录运行打包脚本，把生成的 zip 解压到上面的 skills 目录即可。
 
 ```bash
-bash pack.sh        # 生成 sporttery-2c1-v<版本>.zip（当前为 sporttery-2c1-v1.7.1.zip）
+bash pack.sh        # 生成 sporttery-2c1-v<版本>.zip（当前为 sporttery-2c1-v1.8.0.zip）
 ```
 
-打包脚本从 `SKILL.md` 的 frontmatter 读取技能名与版本号命名 zip；包内只有技能文件（`SKILL.md`、`README.md`、`scripts/`、`examples/`），顶层是技能名目录，解压即得可安装的技能目录。zip 是打包产物，不进版本库——改了版本号或内容后重新运行 `pack.sh` 即可。
+打包脚本从 `SKILL.md` 的 frontmatter 读取技能名与版本号命名 zip，按**文件清单（白名单）**打包：包内只有 `SKILL.md`、`README.md`、`scripts/`、`examples/`、`lessons/`，顶层是技能名目录，解压即得可安装的技能目录。清单之外的文件一律不进包——包括在仓库目录里跑分析留下的数据文件（`sporttery-matches-*.json`、`sporttery-predictions-*.json`、`sporttery-results.json`、`picks.json`）、旧 zip 与 `pack.sh` 本身。`SKILL.md`、`scripts/`、`lessons/` 是必需项，缺任何一个脚本直接报错；打包结束会打印包内清单与经验教训文件数（`lessons/` 下除 `README.md` 外的 `.md` 文件，当前 6 个），方便核对教训有没有随包带上。zip 是打包产物，不进版本库——改了版本号或内容后重新运行 `pack.sh` 即可。
 
 对 AI 说「银行库 4000，按 sporttery-2c1 分析今天的竞彩」即可触发。
 
 ## 直接使用脚本（无 AI 也能跑）
 
 ```bash
+# 0. 输出 lessons/ 下全部经验教训文件（每次推荐分析前先读；--list 只列清单）
+node scripts/sporttery_2c1.mjs lessons
+
 # 1. 抓取今日（业务日）可售赛事 + 逐场赔率变动历史（盘口走势表）
 node scripts/sporttery_2c1.mjs fetch
 
@@ -198,10 +201,19 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 ## 准确度校准闭环
 
 ```text
-每天：fetch（赛事+盘口走势）→ 全场次人员筛查 → 命中场次深查（含反面证据）→ AI 写定 dev（evidence+reason）
-      → calc（证据/偏离/长赔校验 + 盘口走势核对 + 收缩 + 铁律，累积写预测快照）
-赛后：results（官方赛果+收盘固定奖金）→ calibrate → 教训沉淀 → 调整 λ / dev-cap / min-fair / devig
+每天：lessons（读完全部经验教训）→ fetch（赛事+盘口走势）→ 全场次人员筛查 → 命中场次深查（含反面证据）
+      → AI 写定 dev（evidence+reason）→ calc（证据/偏离/长赔校验 + 盘口走势核对 + 收缩 + 铁律，累积写预测快照）
+赛后：results（官方赛果+收盘固定奖金）→ calibrate → 在 lessons/ 新增一个教训文件 → 调整 λ / dev-cap / min-fair / devig
 ```
+
+### 经验教训目录（lessons/）
+
+复盘沉淀的经验教训放在 `lessons/` 目录，**一次复盘一个文件**，不再追加进 `SKILL.md`（v1.8.0 起；此前追加在 `SKILL.md` 末尾的 6 条已迁出）。
+
+- **每次推荐分析都要参考全部教训文件**：工作流 Step 0 运行 `lessons` 子命令，一次输出目录下全部文件的全文；`fetch` 的输出末尾也会提示当前有几个教训文件。每份教训的「分析时怎么用」是定方向与 dev 之前要逐条对照的检查清单，报告头部写明读了几份。
+- **复盘时新增**：命名 `YYYY-MM-DD-NN-<英文短横线主题>.md`，内容分「问题 / 教训 / 已落地的修正 / 分析时怎么用」四段，格式与维护规则见 [lessons/README.md](lessons/README.md)。
+- **只增不改历史**：旧教训被修正或推翻时不删除，只改它的「状态」行并在新文件里写明关联。
+- 目录随技能一起打包；用 zip 覆盖安装新版本时，本地新增的教训文件不会被删除（此前追加在 `SKILL.md` 里的教训会随文件被覆盖）。
 
 `calibrate` 输出以下指标，用于回答"你的判断到底有没有跑赢市场"：
 
@@ -287,9 +299,12 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 ```text
 ├── SKILL.md                      # Skill 主入口：方法论 + AI 工作流 + 输出格式
 ├── README.md
-├── pack.sh                       # 一键打包为 <技能名>-v<版本>.zip（产物不进版本库）
+├── pack.sh                       # 一键打包为 <技能名>-v<版本>.zip（按文件清单打包，产物不进版本库）
 ├── scripts/
-│   └── sporttery_2c1.mjs         # fetch / calc / results / calibrate 四合一工具（无依赖，Node 18+）
+│   └── sporttery_2c1.mjs         # fetch / calc / results / calibrate / lessons 工具（无依赖，Node 18+）
+├── lessons/                      # 经验教训：一次复盘一个文件，每次推荐分析前全部读完
+│   ├── README.md                 # 命名、格式与维护规则
+│   └── YYYY-MM-DD-NN-<主题>.md   # 各次复盘的教训文件
 └── examples/
     └── picks.example.json        # 候选输入格式示例
 ```
@@ -305,6 +320,7 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 
 | 版本 | 日期 | 主要变更 |
 |------|------|----------|
+| v1.8.0 | 2026-12-08 | **经验教训独立成目录**：新增 `lessons/` 目录，一次复盘一个教训文件（问题 / 教训 / 已落地的修正 / 分析时怎么用），不再追加进 `SKILL.md`；`SKILL.md` 末尾的「历史教训」附录已清理，原有 6 条迁为 6 个文件；工作流新增 Step 0——每次推荐分析先读完全部教训文件，报告头部写明读了几份；新增 `lessons` 子命令（一次输出全部教训全文，`--list` 只列清单），`fetch` 输出末尾提示教训文件数；复盘模式第 5 步改为在 `lessons/` 新增文件，旧教训被修正时只改状态行不删除；`pack.sh` 改为按文件清单（白名单）打包——`SKILL.md` / `scripts/` / `lessons/` 缺失即报错，运行时数据文件不再可能被打进包，打包摘要打印经验教训文件数 |
 | v1.7.1 | 2026-12-08 | **证据时效宽限**：此前"证据日期早于开盘日"一律判为初盘已定价，开盘前一天的消息会被逆正路门槛与不败方向 12pp 以上门槛直接拒收；现证据日期比开盘日早不超过 1 天的不算早于开盘，改拿初盘做基准按开盘以来的盘口走势核对（`--open-grace-days`，0 即回到旧行为），早 2 天及以上仍视为已定价；"公开已久而盘口未动"警告与无赔率历史时的官方信源新鲜度判断同步放宽 1 天 |
 | v1.7.0 | 2026-12-08 | **正路命中率结构修复（依据同一批 1917 场官方收盘回测）**：EV>+8% 单腿线叠加 λ 后过线所需偏离随公允概率上升（热门方向需 16pp 以上），dev≤12pp 时 1159 个正路方向 0 个能过线，候选被推向公允 20%~40% 的反热门方向。新增正路通道（胜平负热门方公允 ≥60% 单腿线 +4%、整串仍 >+8%、证据后盘口逆势拒收、串关仓位封顶 1%；`--fav-min-ev`/`--fav-min-fair`/`--fav-stake-cap`）；逆正路硬门槛（对强热门唱反调，证据早于开盘 / 盘口已顺势 / 无赔率历史 → 拒收；`--anti-fav-gate`）；fetch 标注正路候选场，检索模板加对称筛查（单独查弱队一方 + 热门方隐患）与正路否决清单；calc 新增逆正路结构提示与组合层面整串 EV 检查，快照新增 lane/favDir/favFair/evLine；calibrate 新增正路 / 逆正路分组与"正路打出时的命中" |
 | v1.6.0 | 2026-12-07 | **让球盘不败方向重新分类（依据 396 场让球 ±1 收盘回测）**：让球(−1)负 / 让球(+1)胜 的实际含义是"受让方不败"＝胜平负盘"让球方不胜"，属于结果判断，此前按净胜球边际一律封顶 12pp（该方向过线所需偏离中位 13.5pp，等于整体挡住）；现单独封顶 16pp（`--nolose-cap`），超过 12pp 的部分须过盘口走势硬门槛（证据早于开盘 / 盘口已顺势 / 无赔率历史 → 拒收）；输出标注〔主队不败〕/〔客队不败〕；候选结构提示拆分为净胜球方向与不败方向；calibrate 分池 ROI 拆三组（had / 不败方向 / 净胜球方向）；SKILL.md 盘池规则改为三分法 |

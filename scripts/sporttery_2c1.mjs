@@ -5,6 +5,7 @@
 // calc     : 按"每场EV>+8%、不同联赛、凯利仓位减半"三条铁律评估候选、生成 2串1 组合
 // results  : 从竞彩网官方 API 抓取指定业务日的赛果与收盘固定奖金
 // calibrate: 用实际赛果校准判断质量（Brier/命中数/串关命中率/经验 λ/CLV/分池 ROI）
+// lessons  : 输出技能目录 lessons/ 下的全部经验教训文件（每次推荐分析前必读，复盘后新增）
 //
 // 用法:
 //   node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history]
@@ -14,8 +15,11 @@
 //       [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]
 //   node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]
 //   node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE
+//   node sporttery_2c1.mjs lessons [--list] [--dir DIR]
 
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const API_BASE = "https://webapi.sporttery.cn/gateway/uniform/football";
 const API_URL = `${API_BASE}/getMatchCalculatorV1.qry?channel=c`;
@@ -534,6 +538,61 @@ async function fetchMatches() {
     console.log(
       `\n⚠ ${historyFail} 场赔率历史抓取失败：这些场次 calc 时无法做盘口走势核对，将回退到证据日期校验。`
     );
+
+  const lessonCount = lessonFiles().length;
+  if (lessonCount)
+    console.log(
+      `\n提示：经验教训目录 lessons/ 下共 ${lessonCount} 个文件，提交候选前须全部读完（运行本脚本的 lessons 子命令一次输出全部，SKILL.md Step 0）。`
+    );
+}
+
+// ---------------- lessons ----------------
+// 经验教训：每次复盘一个文件，放在技能目录的 lessons/ 下（不再追加进 SKILL.md）。
+// 推荐分析前用 lessons 子命令一次输出全部，避免逐个文件读取时漏读。
+
+const LESSONS_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+  "lessons"
+);
+
+// README.md 与下划线开头的文件是说明/模板，不算教训文件
+function lessonFiles(dir = LESSONS_DIR) {
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((f) => /\.md$/i.test(f) && !/^readme\.md$/i.test(f) && !f.startsWith("_"))
+    .sort()
+    .map((f) => ({ name: f, path: path.join(dir, f) }));
+}
+
+function runLessons() {
+  const dir = path.resolve(arg("--dir", LESSONS_DIR));
+  const files = lessonFiles(dir);
+  if (!files.length) {
+    console.log(
+      `经验教训目录暂无教训文件：${dir}\n复盘后按 lessons/README.md 的命名与格式新增（一次复盘一个文件）。`
+    );
+    return;
+  }
+  const listOnly = hasFlag("--list");
+  console.log(
+    `== 经验教训：共 ${files.length} 个文件（${dir}）==\n` +
+      (listOnly
+        ? "以下只是清单；推荐分析前须读全文（去掉 --list）。"
+        : "推荐分析前须全部读完：逐条对照「分析时怎么用」；状态不是「有效」的，以修正它的那份教训为准。")
+  );
+  for (const f of files) {
+    const text = fs.readFileSync(f.path, "utf8").replace(/^﻿/, "");
+    if (listOnly) {
+      const title = text.match(/^#\s+(.+)$/m)?.[1].trim() ?? "（无标题）";
+      const status = text.match(/^[-*]\s*状态[：:]\s*(.+)$/m)?.[1].trim() ?? "未标注";
+      console.log(`- ${f.name}\n    ${title}\n    状态：${status}`);
+    } else {
+      console.log(`\n===== ${f.name} =====\n${text.trimEnd()}`);
+    }
+  }
+  if (!listOnly) console.log(`\n== 以上共 ${files.length} 个经验教训文件 ==`);
 }
 
 // ---------------- calc ----------------
@@ -1839,7 +1898,7 @@ function runCalibrate() {
   }
 
   console.log(
-    "\n说明：样本量小时统计意义有限，累计 100+ 条再下结论；把结论写进「历史教训」，用于调整 --shrink、--dev-cap、--min-fair 与 --devig。"
+    "\n说明：样本量小时统计意义有限，累计 100+ 条再下结论；把结论写成一个新的经验教训文件放进 lessons/ 目录（格式见 lessons/README.md），用于调整 --shrink、--dev-cap、--min-fair 与 --devig。"
   );
 }
 
@@ -1858,13 +1917,16 @@ if (cmd === "fetch") {
   fetchResults().catch(failAsync);
 } else if (cmd === "calibrate") {
   runCalibrate();
+} else if (cmd === "lessons") {
+  runLessons();
 } else {
   console.log(
     "用法:\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history]\n" +
       "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]\n" +
       "  node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]\n" +
-      "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE"
+      "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE\n" +
+      "  node sporttery_2c1.mjs lessons [--list] [--dir DIR]"
   );
   process.exit(cmd ? 1 : 0);
 }
