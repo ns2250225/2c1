@@ -11,7 +11,7 @@
 //   node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08]
 //       [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16]
 //       [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save]
-//       [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off]
+//       [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]
 //   node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]
 //   node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE
 
@@ -189,10 +189,12 @@ function historySeries(m, poolKey, method) {
 }
 
 // 盘口走势 vs 证据日期：客观判断证据是否已被定价（替代"模型自报日期 vs 抓取日"的弱校验）
-//   priced-at-open：证据早于开盘 → 初盘已含该信息
+//   priced-at-open：证据日期比开盘日早超过 graceDays 天 → 初盘已含该信息
+//                   （宽限期内的证据——默认开盘前一天——不算已定价：新闻很少是当天的，
+//                     改为对照开盘以来的盘口走势判断 with / against / flat）
 //   with / against：证据日期之后盘口朝该方向 / 反方向移动 ≥1.5pp
 //   flat          ：证据日期之后盘口未动
-function marketMove(m, poolKey, pick, evDate, method) {
+function marketMove(m, poolKey, pick, evDate, method, graceDays = 0) {
   const hs = historySeries(m, poolKey, method);
   if (!hs) return null;
   const pNow = hs.now[pick];
@@ -206,7 +208,7 @@ function marketMove(m, poolKey, pick, evDate, method) {
     evidenceDate: evDate ?? null,
   };
   if (!evDate) return out;
-  if (hs.open.t.slice(0, 10) > evDate) {
+  if (hs.open.t.slice(0, 10) > addDays(evDate, graceDays)) {
     out.tag = "priced-at-open";
     return out;
   }
@@ -637,6 +639,13 @@ function runCalc() {
   ).toLowerCase();
   if (!["on", "off"].includes(antiFavGateRaw)) die("--anti-fav-gate 只支持 on 或 off");
   const antiFavGate = antiFavGateRaw === "on";
+  // 证据时效宽限：证据日期比开盘日早不超过该天数时不算"初盘已定价"，改按开盘以来的盘口走势核对。
+  // 新闻很少是当天的——开盘前一天的伤停/名单消息，初盘未必来得及完全反映
+  const openGraceDays = Number(arg("--open-grace-days", input.openGraceDays ?? 1));
+  if (!Number.isInteger(openGraceDays) || openGraceDays < 0)
+    die("--open-grace-days 必须为非负整数（0 = 证据早于开盘日即视为已定价）");
+  const pricedAtOpenMsg = (evDate, openAt) =>
+    `最新证据日期 ${evDate} 比开盘时间 ${openAt.slice(0, 16)} 早${openGraceDays > 0 ? `超过 ${openGraceDays} 天` : ""}，初盘已包含该信息`;
 
   const today = beijingDate();
   const fetchDate =
@@ -968,7 +977,7 @@ function runCalc() {
     const evDate = validEv.length
       ? validEv.map((i) => i.date).sort().at(-1)
       : null;
-    const mv = marketMove(m, p.pool, p.pick, evDate, devigMethod);
+    const mv = marketMove(m, p.pool, p.pick, evDate, devigMethod, openGraceDays);
     rec.marketMove = mv;
     // 逆正路硬门槛：本方向在热门赢球时必输，而该热门公允 ≥ 下限（实测「热门不胜」仅 22%~36%）。
     // 对强热门唱反调的证据多是名气大的球队的公开伤停，通常已被定价 → 必须能用赔率历史证明尚未定价
@@ -976,7 +985,7 @@ function runCalc() {
       let gate = null;
       if (!mv?.tag) gate = "本场无赔率变动历史可核对（fetch 未抓到），无法确认证据未被定价";
       else if (mv.tag === "priced-at-open")
-        gate = `最新证据日期 ${evDate} 早于开盘时间 ${mv.openAt.slice(0, 16)}，初盘已包含该信息`;
+        gate = pricedAtOpenMsg(evDate, mv.openAt);
       else if (mv.tag === "with")
         gate = `证据日期 ${evDate} 之后盘口已朝该方向移动 ${signed(mv.driftSinceEvPp)}pp，证据已被定价`;
       if (gate) {
@@ -998,7 +1007,7 @@ function runCalc() {
       let gate = null;
       if (!mv?.tag) gate = "本场无赔率变动历史可核对（fetch 未抓到），无法确认证据未被定价";
       else if (mv.tag === "priced-at-open")
-        gate = `最新证据日期 ${evDate} 早于开盘时间 ${mv.openAt.slice(0, 16)}，初盘已包含该信息`;
+        gate = pricedAtOpenMsg(evDate, mv.openAt);
       else if (mv.tag === "with")
         gate = `证据日期 ${evDate} 之后盘口已朝该方向移动 ${signed(mv.driftSinceEvPp)}pp，证据已被定价`;
       if (gate) {
@@ -1011,7 +1020,7 @@ function runCalc() {
     let devWarn = null;
     if (dev > 1e-9 && mv?.tag) {
       if (mv.tag === "priced-at-open")
-        devWarn = `最新证据日期 ${evDate} 早于开盘时间 ${mv.openAt.slice(0, 16)}：初盘已包含该信息，偏离大概率已被定价，请下调 dev 或放弃`;
+        devWarn = `${pricedAtOpenMsg(evDate, mv.openAt)}，偏离大概率已被定价，请下调 dev 或放弃`;
       else if (mv.tag === "with")
         devWarn = `证据日期 ${evDate} 之后盘口已朝该方向移动 ${signed(mv.driftSinceEvPp)}pp：证据已（至少部分）被定价，dev 只应主张尚未兑现的部分`;
       else if (mv.tag === "against")
@@ -1019,17 +1028,21 @@ function runCalc() {
       else if (
         mv.tag === "flat" &&
         fetchDate &&
-        evDate < fetchDate &&
+        addDays(evDate, openGraceDays) < fetchDate &&
         dev >= ladder.medium - 1e-9
       )
-        devWarn = `证据（${evDate}）已公开超过一天而盘口未动（${signed(mv.driftSinceEvPp)}pp）：市场已看到且未调整，+${(dev * 100).toFixed(1)}pp 的高偏离需要额外理由`;
+        devWarn = `证据（${evDate}）公开已 ${Math.round((Date.parse(fetchDate) - Date.parse(evDate)) / 86400000)} 天而盘口未动（${signed(mv.driftSinceEvPp)}pp）：市场已看到且未调整，+${(dev * 100).toFixed(1)}pp 的高偏离需要额外理由`;
     } else if (!mv && format !== "legacy" && dev >= ladder.medium - 1e-9) {
       // 无赔率历史时回退：高偏离需「[官方] 信源且日期不早于盘口抓取日」
       const freshOfficial = evItems.some(
-        (i) => i.src === "official" && i.date && fetchDate && i.date >= fetchDate
+        (i) =>
+          i.src === "official" &&
+          i.date &&
+          fetchDate &&
+          addDays(i.date, openGraceDays) >= fetchDate
       );
       if (!freshOfficial)
-        devWarn = `dev=+${(dev * 100).toFixed(1)}pp 无赔率历史可核对，且缺「[官方] 信源 + 日期不早于抓取日 ${fetchDate ?? "?"}」：无新鲜官方信源的高偏离通常已被市场定价，请复核`;
+        devWarn = `dev=+${(dev * 100).toFixed(1)}pp 无赔率历史可核对，且缺「[官方] 信源 + 日期不早于抓取日 ${fetchDate ?? "?"}${openGraceDays > 0 ? ` 前 ${openGraceDays} 天` : ""}」：无新鲜官方信源的高偏离通常已被市场定价，请复核`;
     }
     if (devWarn) warnCount++;
     rec.devWarn = devWarn;
@@ -1087,6 +1100,9 @@ function runCalc() {
     laneOpen
       ? `正路通道：胜平负热门方公允 ≥${pct(favMinFair, 0)} 的方向单腿 EV 线 +${+(favEvLine * 100).toFixed(2)}%（整串 EV 仍须 >+${minEv * 100}%），证据后盘口逆势即拒收，含正路腿的串关仓位封顶 ${favStakeCap}%｜逆正路门槛：${antiFavGate ? `对公允 ≥${pct(favMinFair, 0)} 的热门唱反调，证据须尚未被定价，否则拒收` : "已关闭（仅警告）"}`
       : `正路通道：已关闭（--fav-min-ev ≥ --min-ev）｜逆正路门槛：${antiFavGate ? "开启" : "已关闭（仅警告）"}`
+  );
+  console.log(
+    `证据时效：证据日期比开盘日早不超过 ${openGraceDays} 天的，按开盘以来的盘口走势核对（--open-grace-days 可调）；更早的视为初盘已定价`
   );
   if (!picks.length)
     console.log(
@@ -1355,6 +1371,7 @@ function runCalc() {
           favMinFair,
           favStakeCapPct: favStakeCap,
           antiFavGate,
+          openGraceDays,
           laneSubmissions: laneSub,
           poolSubmissions: poolSub,
           poolConcentrationWarning: poolConcWarn,
@@ -1845,7 +1862,7 @@ if (cmd === "fetch") {
   console.log(
     "用法:\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history]\n" +
-      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off]\n" +
+      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]\n" +
       "  node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE"
   );
