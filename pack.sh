@@ -7,6 +7,7 @@
 # 包内内容（白名单）:
 #   SKILL.md  README.md  scripts/  references/  examples/  lessons/
 # lessons/ 是经验教训目录（一次复盘一个文件），references/ 是按需参考文档，必须随技能一起打包。
+# 打包前校验 SKILL.md 链接到的 references/ 文档都真实存在，死链接直接报错（防止文档被删后打包出缺文档的技能）。
 # 运行时产生的数据文件（sporttery-matches-*.json / sporttery-predictions-*.json /
 # sporttery-results.json / picks.json）、.git、旧 zip、pack.sh 本身都不在清单里，不会进包。
 set -euo pipefail
@@ -36,17 +37,21 @@ for item in "${OPTIONAL[@]}"; do
   if [ -e "$item" ]; then
     INCLUDES+=("$item")
   else
-    echo "提示: 未找到 $item，跳过" >&2
+    echo "提示: 未找到 ${item}，跳过" >&2
   fi
 done
 
-# 参考文档文件数（references/*.md）
-REF_COUNT=0
+# 参考文档清单与文件数（references/*.md）；SKILL.md 链接到的参考文档必须真实存在，死链接直接报错
+REF_FILES=()
 for f in references/*.md; do
   [ -f "$f" ] || continue
-  REF_COUNT=$((REF_COUNT + 1))
+  REF_FILES+=("$(basename "$f")")
 done
+REF_COUNT=${#REF_FILES[@]}
 [ "$REF_COUNT" -gt 0 ] || { echo "错误: references/ 下没有参考文档（.md）" >&2; exit 1; }
+for target in $(grep -o 'references/[A-Za-z0-9._-]*\.md' SKILL.md | sort -u); do
+  [ -f "$target" ] || { echo "错误: SKILL.md 引用的参考文档 $target 不存在（死链接），请先修复 SKILL.md 或补齐文档" >&2; exit 1; }
+done
 
 # 经验教训文件数（README.md 与下划线开头的文件是说明/模板，不算教训文件，与脚本 lessons 子命令口径一致）
 LESSON_COUNT=0
@@ -115,7 +120,8 @@ fi
 
 # 结果摘要
 echo "已生成: $ZIP_FILE ($(du -h "$ZIP_FILE" | cut -f1))"
-echo "技能: $SKILL_NAME v$SKILL_VERSION｜包内: ${INCLUDES[*]}｜参考文档: $REF_COUNT 个｜经验教训文件: $LESSON_COUNT 个"
+echo "技能: $SKILL_NAME v${SKILL_VERSION}｜包内: ${INCLUDES[*]}"
+echo "参考文档: $REF_COUNT 个（${REF_FILES[*]}）｜经验教训文件: $LESSON_COUNT 个"
 echo "---- 包内文件 ----"
 if command -v unzip >/dev/null 2>&1; then
   unzip -l "$ZIP_FILE"

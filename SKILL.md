@@ -1,12 +1,12 @@
 ---
 name: sporttery-2c1
-version: 1.9.0
+version: 1.10.0
 display_name: 竞彩2串1 · 正EV选彩助手
 display_name_en: Sporttery 2C1 Positive-EV Picker
 when_to_use: '用户提到足彩、竞彩、2串1、二串一、串关、正EV、凯利公式、仓位管理，或想让你推荐今天/明天可买的竞彩比赛组合、输出竞彩分析报告、赛后复盘赛果并校准判断时使用。'
-description: '竞彩足球 2串1 正EV+凯利仓位选彩助手。只要用户提到足彩、竞彩、2串1、二串一、串关、今天/明天有什么比赛可以买、正EV、凯利公式、仓位管理，或想让你推荐竞彩比赛组合，就使用本 skill：从竞彩网官方 API 抓取当日可售赛事，脚本做确定性无损剪枝，AI 按精简两段式模板做多维度证据检索（支持轻量 Subagent 分批并行抽取、同联赛去重与早停门控）并综合提交偏离值 dev（pp）与方向（盘池跟着证据的含义走：结果证据走胜平负盘或让球 ±1 盘的不败方向、净胜球边际证据走让球盘的净胜球方向），按"每场 EV>+8%（胜平负强热门走正路通道：单腿 +4%、整串仍 >+8%）、绝不串同一联赛、凯利仓位减半"三条铁律筛选，输出可执行的 2串1 方案与弃盘清单。数据来自竞彩网官方接口（sporttery.cn）。'
-description_zh: '竞彩足球 2串1（二串一/串关）正EV选彩助手：抓取竞彩网官方 API 当日可售赛事并做无损剪枝，AI 按精简两段式模板做多维度证据检索（大场次自动用轻量 Subagent 分批并行抽取、主代理定 dev）并综合提交偏离值 dev（pp）与方向，按每场 EV>+8%（胜平负强热门走正路通道：单腿 +4%、整串仍 >+8%）、绝不串同一联赛、凯利仓位减半三条铁律筛选，输出可执行的 2串1 方案、注金与弃盘清单；用户提到足彩、竞彩、串关、正EV、凯利公式、仓位管理或让你推荐竞彩组合时使用。'
-description_en: 'Sporttery football 2-leg parlay (2C1) positive-EV picker that fetches sellable fixtures from the official sporttery.cn API with lossless deterministic pruning. The AI runs a streamlined two-stage research template (with lightweight Subagent batch extraction, league deduplication, and early-stopping gates) and submits a synthesized deviation value dev (pp) plus direction; the pool follows the meaning of the evidence. Three non-negotiable rules apply: EV > +8% per leg (favorite lane +4% per leg while parlay EV > +8%), cross-league only, and half-Kelly staking.'
+description: '竞彩足球 2串1 正EV+凯利仓位选彩助手。只要用户提到足彩、竞彩、2串1、二串一、串关、今天/明天有什么比赛可以买、正EV、凯利公式、仓位管理，或想让你推荐竞彩比赛组合，就使用本 skill：从竞彩网官方 API 抓取当日可售赛事，脚本做确定性无损剪枝，AI 按精简两段式模板做多维度证据检索（同联赛去重与早停门控）并综合提交偏离值 dev（pp）与方向（盘池跟着证据的含义走：结果证据走胜平负盘或让球 ±1 盘的不败方向、净胜球边际证据走让球盘的净胜球方向），按"每场 EV>+8%（胜平负强热门走正路通道：单腿 +4%、整串仍 >+8%）、绝不串同一联赛、凯利仓位减半"三条铁律筛选，输出可执行的 2串1 方案与弃盘清单。数据来自竞彩网官方接口（sporttery.cn）。'
+description_zh: '竞彩足球 2串1（二串一/串关）正EV选彩助手：抓取竞彩网官方 API 当日可售赛事并做无损剪枝，AI 按精简两段式模板做多维度证据检索（早停门控、主代理定 dev）并综合提交偏离值 dev（pp）与方向，按每场 EV>+8%（胜平负强热门走正路通道：单腿 +4%、整串仍 >+8%）、绝不串同一联赛、凯利仓位减半三条铁律筛选，输出可执行的 2串1 方案、注金与弃盘清单；用户提到足彩、竞彩、串关、正EV、凯利公式、仓位管理或让你推荐竞彩组合时使用。'
+description_en: 'Sporttery football 2-leg parlay (2C1) positive-EV picker that fetches sellable fixtures from the official sporttery.cn API with lossless deterministic pruning. The AI runs a streamlined two-stage research template (with league deduplication and early-stopping gates) and submits a synthesized deviation value dev (pp) plus direction; the pool follows the meaning of the evidence. Three non-negotiable rules apply: EV > +8% per leg (favorite lane +4% per leg while parlay EV > +8%), cross-league only, and half-Kelly staking.'
 ---
 
 # 竞彩 2串1 · 正EV + 凯利仓位
@@ -17,7 +17,7 @@ description_en: 'Sporttery football 2-leg parlay (2C1) positive-EV picker that f
 2. **弃盘信号是你的盾牌**——不符合铁律直接放弃，宁可一天不买也不硬凑（一周平均出单 <3 个是常态）。
 3. **用数学打败数学**——不是"猜球"，是在找固定奖金定价与真实概率的偏差。
 
-> **按需参考文档（日常推荐分析无需全读）**：待筛查 ≥5 场且环境支持 Subagent 时读 [references/subagent-protocol.md](references/subagent-protocol.md)；回测依据与完整参数手册见 [references/methodology.md](references/methodology.md)；进入复盘模式时读 [references/review-calibrate.md](references/review-calibrate.md)；遇到 API/搜索不可用时读 [references/fallback-report.md](references/fallback-report.md)。
+> **按需参考文档（日常推荐分析无需全读）**：回测依据与完整参数手册见 [references/methodology.md](references/methodology.md)；进入复盘模式时读 [references/review-calibrate.md](references/review-calibrate.md)；遇到 API/搜索不可用时读 [references/fallback-report.md](references/fallback-report.md)。
 
 ---
 
@@ -114,11 +114,9 @@ node <skill目录>/scripts/sporttery_2c1.mjs fetch --date YYYY-MM-DD
 - 若待筛查场次仅覆盖 **0～1 个联赛**（数学上无法组成跨联赛 2串1）→ **无需搜索新闻**，直接输出「今日弃盘」报告。
 - 其余待筛查场次全部进入 Step 4，**不做主观初筛**（不因小众联赛丢弃）。
 
-### Step 4 证据收集与偏离标注（精简两段式 + 早停门控 + Subagent 隔离）
+### Step 4 证据收集与偏离标注（精简两段式 + 早停门控）
 
-> **检索隔离与节流纪律**：
-> - **轻量 Subagent 分批抽取（Map-Reduce，强烈优先）**：当运行环境支持 Subagent 且待筛查场次 **≥ 5 场**时，读取 [references/subagent-protocol.md](references/subagent-protocol.md)，按第一段 **4–6 场/批**、第二段 **2–3 场/批**并发派发给**轻量模型子代理**（如 flash / haiku / mini）在独立上下文里执行搜索，只回传极简 JSON 证据卡片（含 `[官方]/[媒体]/[数据]`、日期、≤40 字事实与真实 URL）。**职责硬边界**：子代理只做检索与事实摘录，严禁定 `dev` 或选盘池；主代理在干净上下文中执行早停门控、核验高偏离（`dev≥14pp` 时必要定点复核）并独自定夺方向与 `dev`。
-> - **自动回退**：若环境不支持 Subagent 或待筛查场次 **≤ 4 场**，主代理直接按下方模板执行。
+> **检索纪律**：**主代理直接按下方模板执行检索，不派发 Subagent**（两段式模板与早停门控本身就是节流设计，串行检索与深查已把 Token 控制在必要范围内）。
 > - **检索节流**：所有 query 统一带近 3–4 天日期或当月限定词（如 `2026年12月`）过滤旧闻；优先从搜索摘要直接提取日期、事实与真实 URL，仅摘要缺关键信息或需核验官方原文时才打开网页，不逐篇抓取长文。
 
 #### 1. 第一段 · 全量人员筛查（仅查待筛查场次，不得跳场）

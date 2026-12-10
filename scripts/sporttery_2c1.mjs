@@ -637,39 +637,6 @@ async function fetchMatches() {
     }
     console.log("\n== 待筛查清单（按联赛分组，同联赛动机/赛程查询合并 1 次） ==");
     for (const [lg, list] of byLeague) console.log(`  ${lg}（${list.length}场）：${list.join("；")}`);
-    if (activeMatches.length >= 5) {
-      // 按同联赛优先、每批 ≤6 场且等效 ≤8 条 query（普通=1，正路=2）切分，方便主代理一键派发轻量 Subagent
-      const ordered = [...byLeague.keys()].flatMap((lg) =>
-        activeMatches.filter((m) => (m.league || "未分类") === lg)
-      );
-      const batches = [];
-      let cur = [];
-      let curCost = 0;
-      for (const m of ordered) {
-        const fav = favInfo(m, devigMethod);
-        const isFav = Boolean(fav && fav.fair >= favMinFair);
-        const cost = isFav ? 2 : 1;
-        if (cur.length && (cur.length >= 6 || curCost + cost > 8)) {
-          batches.push(cur);
-          cur = [];
-          curCost = 0;
-        }
-        const openAt =
-          historySeries(m, "had", devigMethod)?.open?.t?.slice(0, 10) ??
-          historySeries(m, "hhad", devigMethod)?.open?.t?.slice(0, 10) ??
-          "未知";
-        const favDesc = isFav
-          ? `正路(热:${fav.dir === "h" ? m.home : m.away},弱:${fav.dir === "h" ? m.away : m.home})`
-          : "普通";
-        cur.push(`${m.matchNumStr}|${m.league}|${m.home}vs${m.away}|${favDesc}|开盘${openAt}`);
-        curCost += cost;
-      }
-      if (cur.length) batches.push(cur);
-      console.log(
-        `\n== 轻量 Subagent 建议分批（共 ${batches.length} 批，按 references/subagent-protocol.md 并发派发；≤4 场可主代理直查） ==`
-      );
-      batches.forEach((b, idx) => console.log(`  批${idx + 1}（${b.length}场）：${b.join(" ; ")}`));
-    }
   }
 
   const historyTargets = showSkipped ? matches : activeMatches;
