@@ -2,11 +2,12 @@
 
 每次复盘沉淀的经验教训放在这里，**一次复盘一个文件**。不再追加进 `SKILL.md`。
 
-- **推荐分析时**：每次运行都要先读完本目录下的全部教训文件（SKILL.md「Step 0」）。一条命令输出全部：
+- **推荐分析时**：每次运行都要先读完本目录下的有效教训行动清单（SKILL.md「Step 0」）。一条命令输出：
 
   ```bash
-  node <skill目录>/scripts/sporttery_2c1.mjs lessons          # 全文
-  node <skill目录>/scripts/sporttery_2c1.mjs lessons --list   # 只列文件名、标题、状态
+  node <skill目录>/scripts/sporttery_2c1.mjs lessons --compact  # 精简行动清单（推荐分析默认，省 Token）
+  node <skill目录>/scripts/sporttery_2c1.mjs lessons            # 全文（复盘或查历史背景时使用）
+  node <skill目录>/scripts/sporttery_2c1.mjs lessons --list     # 只列文件名、标题、状态
   ```
 
 - **复盘时**：先读完已有教训，再新增一个文件（SKILL.md「复盘模式」第 5 步）。
