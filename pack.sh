@@ -13,7 +13,8 @@
 #   3. scripts/sporttery_2c1.mjs 通过 node --check 语法检查
 #   4. lessons/ 下教训文件头部的「适用」标签都能被脚本识别（写错的标签会让 calc 的「教训对照」漏掉这份教训）；
 #      没有标签的有效教训只提示不报错
-#   3、4 需要 node；没有 node 时跳过并提示。
+#   5. examples/ 下的 .json 都是合法 JSON（示例文件损坏会让 --picks examples/picks.example.json 直接报错）
+#   3、4、5 需要 node；没有 node 时跳过并提示。
 # 运行时产生的数据文件（sporttery-matches-*.json / sporttery-predictions-*.json /
 # sporttery-results.json / sporttery-lessons-read.json / picks.json）、.git、旧 zip、pack.sh 本身都不在清单里，不会进包；
 # 即使有人在 scripts/、lessons/ 等清单内目录里跑过分析，这些数据文件也会被按文件名排除。
@@ -88,6 +89,22 @@ else
   echo "提示: 未找到 node，跳过脚本语法检查与教训「适用」标签校验" >&2
 fi
 
+# examples/ 下的 JSON 必须合法（示例文件损坏会被静默打进包，用户 --picks 示例时直接报错）
+EXAMPLE_JSON_CHECK="跳过（examples/ 无 .json 文件）"
+shopt -s nullglob
+EXAMPLE_JSONS=(examples/*.json)
+shopt -u nullglob
+if [ ${#EXAMPLE_JSONS[@]} -gt 0 ]; then
+  EXAMPLE_JSON_CHECK="未校验（未找到 node）"
+  if command -v node >/dev/null 2>&1; then
+    for j in "${EXAMPLE_JSONS[@]}"; do
+      node -e "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'))" "$j" \
+        || { echo "错误: $j 不是合法 JSON，请先修复（示例文件损坏会让 --picks 直接报错）" >&2; exit 1; }
+    done
+    EXAMPLE_JSON_CHECK="已校验，全部合法"
+  fi
+fi
+
 # 经验教训文件数（README.md 与下划线开头的文件是说明/模板，不算教训文件，与脚本 lessons 子命令口径一致）
 LESSON_COUNT=0
 for f in lessons/*.md; do
@@ -157,7 +174,7 @@ fi
 # 结果摘要
 echo "已生成: $ZIP_FILE ($(du -h "$ZIP_FILE" | cut -f1))"
 echo "技能: $SKILL_NAME v${SKILL_VERSION}｜包内: ${INCLUDES[*]}"
-echo "参考文档: $REF_COUNT 个（${REF_FILES[*]}）｜经验教训文件: $LESSON_COUNT 个｜「适用」标签: ${LESSON_TAG_CHECK}"
+echo "参考文档: $REF_COUNT 个（${REF_FILES[*]}）｜经验教训文件: $LESSON_COUNT 个｜「适用」标签: ${LESSON_TAG_CHECK}｜示例 JSON: ${EXAMPLE_JSON_CHECK}"
 echo "---- 包内文件 ----"
 if command -v unzip >/dev/null 2>&1; then
   unzip -l "$ZIP_FILE"

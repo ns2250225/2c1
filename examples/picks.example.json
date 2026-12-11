@@ -27,6 +27,12 @@
         "[媒体] 2026-12-06 当地媒体：客队三天后有保级关键战，主帅确认本场大面积轮换 https://example.com/away-rotation"
       ],
       "reason": "正路通道示例：主队是公允 ≥60% 的热门，证据来自对称筛查里单独查弱队一方——对手关键位置缺阵+确认轮换，两条同向且是今天的、盘口未动；反面：已查主队本周无欧战、无核心缺阵（未命中正路否决清单）。结果证据走胜平负热门胜，脚本按正路通道（单腿线 +4%）评估" },
+    { "matchNumStr": "周六018", "pool": "hhad", "pick": "a", "dev": 13, "tactical": true,
+      "evidence": [
+        "[媒体] 2026-12-06 队报：主队新帅坚持高位压迫，近 3 场两次被反击打身后失球 https://example.com/tactical-report",
+        "[数据] 2026-12-06 近5场统计：客队场均反击 xG 1.8 高于实际进球，xG 异常未兑现 https://example.com/stats"
+      ],
+      "reason": "战术克制印证项示例：主队高位压迫 vs 客队快速反击的克制对有带链接的近期报道与 xG 异常佐证，与其他维度同向才计入锚点——单独的战术克制不构成 evidence 主项、不单独计 dev；让球(-1)负＝客队不败，13pp 超 12pp 的部分须过盘口走势门槛" },
     { "matchNumStr": "周六022", "pool": "had", "pick": "h", "claim": "medium",
       "evidence": ["[媒体] 2026-12-04 队报：主队新帅上任后改打三中卫 https://example.com/lequipe"],
       "reason": "旧 claim 格式兼容示例：medium 按固定阶梯映射为 dev=+12pp，建议迁移到 dev 字段" }

@@ -18,7 +18,7 @@
 //       [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]
 //       [--receipt FILE] [--lessons-dir DIR]
 //   node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]
-//   node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE
+//   node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE [--matches FILE ...]
 //   node sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FILE]
 
 import crypto from "node:crypto";
@@ -623,7 +623,7 @@ async function fetchMatches() {
     `\n说明：⛔跳过 = 确定性无损剪枝（深盘|让球|≥3 / 已开赛 / 无可串玩法 / 结构上限内无可达正EV方向，共 ${skippedMatches.length} 场），Step 4 直接跳过不搜新闻（未暴露任何方向缺口）。`
   );
   console.log(
-    `「正路候选」= 待筛查场次中胜平负热门方公允 ≥${pct(favMinFair, 0)}（共 ${favCount} 场）：第一段对称查弱队与热门队（2 条），标记本身不是 evidence。`
+    `「正路候选」= 待筛查场次中胜平负热门方公允 ≥${pct(favMinFair, 0)}（共 ${favCount} 场）：第一段对称查弱队与热门队（对称 2 条 + 战术克制 1 条），标记本身不是 evidence。`
   );
   if (activeLeagues.length < 2) {
     console.log(
@@ -646,7 +646,7 @@ async function fetchMatches() {
   const withHistory = historyTargets.filter((m) => m.history);
   if (withHistory.length) {
     console.log(
-      "\n== 盘口走势（初盘 → 当前，Shin 去水公允概率变化 pp；★异动 = 任一方向变化 ≥2pp 须深查；本身不是 evidence） =="
+      "\n== 盘口走势（初盘 → 当前，Shin 去水公允概率变化 pp；任一方向变化 ≥1.5pp 即视同有信号须深查，★异动 = ≥2pp 重点标记；本身不是 evidence） =="
     );
     for (const m of withHistory) {
       const parts = [];
@@ -724,6 +724,7 @@ const LESSONS_RECEIPT_MAX_AGE_H = 4;
 
 // 教训头部「适用」标签 → 候选特征。calc 按合格候选的特征匹配有效教训，
 // 在出推荐的那一刻把对应的「分析时怎么用」再打印到候选旁（读过 ≠ 用上）
+// tactical 来自 picks.json 的可选字段 "tactical": true（候选引用了战术克制印证）
 const LESSON_HIGH_DEV = 0.12;
 const LESSON_TAGS = {
   全部: () => true,
@@ -737,6 +738,7 @@ const LESSON_TAGS = {
   早于开盘: (e) =>
     !!e.mv?.evidenceDate && !!e.mv?.openAt && e.mv.evidenceDate < e.mv.openAt.slice(0, 10),
   盘口已动: (e) => e.mv?.tag === "with" || e.mv?.tag === "against",
+  战术克制: (e) => e.tactical === true,
 };
 
 // 一次读入全部教训文件并算出「实际生效状态」：
@@ -1116,6 +1118,7 @@ function runCalc() {
       matchNumStr: p.matchNumStr ?? null,
       pool: p.pool ?? null,
       pick: p.pick ?? null,
+      tactical: p.tactical === true, // 可选标记：候选引用了战术克制印证（仅 true 生效）
       status: "弃盘",
       structural: true,
     };
@@ -1479,6 +1482,7 @@ function runCalc() {
       match: m,
       pool: p.pool,
       pick: p.pick,
+      tactical: p.tactical === true,
       goalLine: rec.goalLine,
       desc,
       league: m.league,
@@ -1984,9 +1988,12 @@ async function fetchResults() {
 
 function runCalibrate() {
   const predPaths = [];
+  const matchPaths = [];
   for (let i = 0; i < process.argv.length - 1; i++) {
     if (process.argv[i] === "--pred" && process.argv[i + 1])
       predPaths.push(process.argv[i + 1]);
+    if (process.argv[i] === "--matches" && process.argv[i + 1])
+      matchPaths.push(process.argv[i + 1]);
   }
   const resultsPath = arg("--results");
   if (!predPaths.length || !resultsPath)
@@ -1996,6 +2003,8 @@ function runCalibrate() {
   const parlays = [];
   let usedFiles = 0;
   let structuralSkipped = 0;
+  const submittedByDate = new Map(); // 业务日 → 出现过候选记录的场次编号（含被拒收/撤回，即"经过处理"的场）
+  const devigByDate = new Map();
   const outcomeOf = (score, pool, goalLine) => {
     const m = String(score ?? "").match(/^\s*(\d+)\s*[-:]\s*(\d+)\s*$/);
     if (!m) return null;
@@ -2013,6 +2022,11 @@ function runCalibrate() {
       continue;
     }
     usedFiles++;
+    if (!submittedByDate.has(doc.businessDate))
+      submittedByDate.set(doc.businessDate, new Set());
+    for (const c of doc.candidates ?? [])
+      if (c.matchNumStr) submittedByDate.get(doc.businessDate).add(c.matchNumStr);
+    devigByDate.set(doc.businessDate, doc.devig ?? "proportional");
     const method = doc.devig ?? "proportional"; // 旧快照均为比例去水
     for (const c of doc.candidates ?? []) {
       if (!Number.isFinite(c.pUsed) || !Number.isFinite(c.pMkt)) {
@@ -2295,6 +2309,110 @@ function runCalibrate() {
     );
   }
 
+  // 弃盘侧对照：待筛查但未提交任何候选的场次（早停 / 无信号弃盘）。此前校准只看提交过的候选，
+  // 早停的假阴性完全不可测——需 --matches 指向 fetch 写出的赛事数据文件才能统计
+  if (!matchPaths.length) {
+    console.log(
+      "\n弃盘侧对照：未提供 --matches（fetch 写出的 sporttery-matches-<业务日>.json，可多次传入），无法统计早停 / 无信号弃盘场次的实际赛果。"
+    );
+  } else {
+    console.log(
+      "\n弃盘侧对照（待筛查但未提交任何候选的场次；冷门率 = 实际赛果 ≠ 收盘公允最高方向，检验早停 / 无信号弃盘是否过激）："
+    );
+    const ab = { n: 0, up: 0 };
+    const sb = { n: 0, up: 0 };
+    const upsetRows = [];
+    let favProfit = 0;
+    const resLabel = { h: "主胜", d: "平", a: "客胜" };
+    for (const mp of matchPaths) {
+      const md = loadJson(mp, "赛事数据");
+      const dayResults = resultsDoc.results?.[md.businessDate];
+      if (!dayResults) {
+        console.log(`  ⚠ ${mp}（业务日 ${md.businessDate}）在赛果文件中无对应日期，跳过`);
+        continue;
+      }
+      if (!submittedByDate.has(md.businessDate))
+        console.log(
+          `  ⚠ 业务日 ${md.businessDate} 没有传入对应的 --pred 快照：已提交场次无法识别，会全部计为弃盘`
+        );
+      const submitted = submittedByDate.get(md.businessDate) ?? new Set();
+      const method = devigByDate.get(md.businessDate) ?? "shin";
+      const screened = (md.matches ?? []).filter((m) => !m.screen?.skip);
+      let aN = 0,
+        sN = 0,
+        aUp = 0,
+        sUp = 0,
+        matched = 0;
+      const dayUpsets = [];
+      for (const m of screened) {
+        const r = dayResults[m.matchNumStr];
+        if (!r?.score || r.cancelled) continue;
+        const cl = r.closing?.had;
+        if (!cl || !DIRS.every((k) => cl[k] && cl[k] > 1)) continue;
+        const fav = favInfo({ had: cl }, method);
+        const actual = outcomeOf(r.score, "had", 0);
+        if (!fav || !actual) continue;
+        matched++;
+        const upset = actual !== fav.dir;
+        if (submitted.has(m.matchNumStr)) {
+          sN++;
+          if (upset) sUp++;
+        } else {
+          aN++;
+          if (upset) {
+            aUp++;
+            dayUpsets.push({
+              num: m.matchNumStr,
+              teams: `${m.home} vs ${m.away}`,
+              score: r.score,
+              actual,
+              odds: cl[actual],
+              favFair: fav.fair,
+            });
+          }
+          favProfit += upset ? -1 : cl[fav.dir] - 1;
+        }
+      }
+      ab.n += aN;
+      ab.up += aUp;
+      sb.n += sN;
+      sb.up += sUp;
+      upsetRows.push(...dayUpsets);
+      console.log(
+        `  业务日 ${md.businessDate}：待筛查 ${screened.length} 场（对上赛果 ${matched} 场）｜弃盘 ${aN} 场冷门率 ${aN ? pct(aUp / aN, 1) : "n/a"}｜已提交 ${sN} 场冷门率 ${sN ? pct(sUp / sN, 1) : "n/a"}`
+      );
+      for (const x of dayUpsets.slice(0, 8))
+        console.log(
+          `    ${x.num} ${x.teams} ${x.score}（${resLabel[x.actual]} @${x.odds.toFixed(2)}，热门方向收盘公允 ${pct(x.favFair, 0)}）`
+        );
+    }
+    if (ab.n) {
+      let zLine = "";
+      if (sb.n) {
+        const pp = (ab.up + sb.up) / (ab.n + sb.n);
+        const se = Math.sqrt(pp * (1 - pp) * (1 / ab.n + 1 / sb.n));
+        const z = se > 0 ? (ab.up / ab.n - sb.up / sb.n) / se : 0;
+        zLine =
+          `｜两比例差 ${signed(z, 2)}σ` +
+          (z >= 2
+            ? " → 弃盘场冷门率显著偏高：早停 / 无信号弃盘可能过激（漏状态 / xG 类信号），检查 Step 4 的豁免通道"
+            : "");
+      }
+      console.log(
+        `  合计：弃盘场 n=${ab.n} 冷门率 ${pct(ab.up / ab.n, 1)}` +
+          (sb.n ? `｜已提交场 n=${sb.n} 冷门率 ${pct(sb.up / sb.n, 1)}` : "") +
+          `｜等注买弃盘场收盘热门方向 ROI ${signed((favProfit / ab.n) * 100, 1)}%` +
+          zLine
+      );
+      if (ab.n < 30 || (sb.n && sb.n < 30))
+        console.log("  （样本不足 30 场，统计意义有限，只看方向，累计后再下结论）");
+      if (upsetRows.length > 8)
+        console.log(`  （冷门明细仅逐日展示前 8 条，合计 ${upsetRows.length} 条）`);
+    } else {
+      console.log("  弃盘场次均未完赛 / 无收盘固定奖金，暂无可对照样本。");
+    }
+  }
+
   console.log(
     "\n说明：样本量小时统计意义有限，累计 100+ 条再下结论；把结论写成一个新的经验教训文件放进 lessons/ 目录（格式见 lessons/README.md），用于调整 --shrink、--dev-cap、--min-fair 与 --devig。"
   );
@@ -2323,7 +2441,7 @@ if (cmd === "fetch") {
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history] [--show-skipped] [--devig shin|proportional] [--shrink 0.7] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-ev 0.08] [--fav-min-ev 0.04] [--fav-min-fair 0.6]\n" +
       "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]\n" +
       "  node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]\n" +
-      "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE\n" +
+      "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE [--matches FILE ...]\n" +
       "  node sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FILE]\n" +
       "  （calc 开头校验 lessons 写入的读取回执，可用 --receipt FILE / --lessons-dir DIR 指定路径）"
   );
