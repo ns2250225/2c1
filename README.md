@@ -145,10 +145,10 @@ git clone https://github.com/ns2250225/2c1.git ~/.claude/skills/sporttery-2c1
 也可以用打包好的 zip 安装（不需要 git）：在仓库根目录运行打包脚本，把生成的 zip 解压到上面的 skills 目录即可。
 
 ```bash
-bash pack.sh        # 生成 sporttery-2c1-v<版本>.zip（当前为 sporttery-2c1-v1.10.0.zip）
+bash pack.sh        # 生成 sporttery-2c1-v<版本>.zip（当前为 sporttery-2c1-v1.11.0.zip）
 ```
 
-打包脚本从 `SKILL.md` 的 frontmatter 读取技能名与版本号命名 zip，按**文件清单（白名单）**打包：包内只有 `SKILL.md`、`README.md`、`scripts/`、`references/`、`examples/`、`lessons/`，顶层是技能名目录，解压即得可安装的技能目录。清单之外的文件一律不进包——包括在仓库目录里跑分析留下的数据文件（`sporttery-matches-*.json`、`sporttery-predictions-*.json`、`sporttery-results.json`、`picks.json`）、旧 zip 与 `pack.sh` 本身。`SKILL.md`、`scripts/`、`references/`、`lessons/` 是必需项，缺任何一个脚本直接报错；打包前还校验 `SKILL.md` 链接到的 `references/` 文档都真实存在，死链接（文档被删但 `SKILL.md` 还引用）直接报错；打包支持 `zip`、`python3`/`python` 与 PowerShell 自动回退（兼容 Linux / macOS / Git Bash / WSL），打包结束会打印包内清单、参考文档数与文件名（`references/*.md`，当前 3 个：`methodology.md` / `review-calibrate.md` / `fallback-report.md`）与经验教训文件数（`lessons/` 下除 `README.md` 外的 `.md` 文件，当前 6 个），方便核对内容有没有随包带上。zip 是打包产物，不进版本库——改了版本号或内容后重新运行 `pack.sh` 即可。
+打包脚本从 `SKILL.md` 的 frontmatter 读取技能名与版本号命名 zip，按**文件清单（白名单）**打包：包内只有 `SKILL.md`、`README.md`、`scripts/`、`references/`、`examples/`、`lessons/`，顶层是技能名目录，解压即得可安装的技能目录。清单之外的文件一律不进包——包括在仓库目录里跑分析留下的数据文件（`sporttery-matches-*.json`、`sporttery-predictions-*.json`、`sporttery-results.json`、`sporttery-lessons-read.json`、`picks.json`）、旧 zip 与 `pack.sh` 本身；即使在 `scripts/`、`lessons/` 这些清单内目录里跑过分析，留下的 `sporttery-*.json` 与 `picks.json` 也会按文件名排除（v1.11.0）。`SKILL.md`、`scripts/`、`references/`、`lessons/` 是必需项，缺任何一个脚本直接报错；打包前还校验 `SKILL.md` 链接到的 `references/` 文档都真实存在，死链接（文档被删但 `SKILL.md` 还引用）直接报错；v1.11.0 起另有三项打包前校验，任一不过即报错、不生成 zip——① `README.md` 里必须出现当前版本号 `v<版本>`（版本历史 / 安装章节没同步就不打包）；② `scripts/sporttery_2c1.mjs` 须通过 `node --check` 语法检查；③ `lessons/` 下教训文件头部的「适用」标签必须都能被脚本识别（写错的标签会让 `calc` 的「教训对照」漏掉这份教训；有效教训没标标签只提示不报错）。②③ 需要 `node`，找不到时跳过并提示；打包支持 `zip`、`python3`/`python` 与 PowerShell 自动回退（兼容 Linux / macOS / Git Bash / WSL），打包结束会打印包内清单、参考文档数与文件名（`references/*.md`，当前 3 个：`methodology.md` / `review-calibrate.md` / `fallback-report.md`）与经验教训文件数（`lessons/` 下除 `README.md` 外的 `.md` 文件，当前 6 个）及「适用」标签校验结果，方便核对内容有没有随包带上。zip 是打包产物，不进版本库——改了版本号或内容后重新运行 `pack.sh` 即可。
 
 对 AI 说「银行库 4000，按 sporttery-2c1 分析今天的竞彩」即可触发。
 
@@ -156,6 +156,7 @@ bash pack.sh        # 生成 sporttery-2c1-v<版本>.zip（当前为 sporttery-2
 
 ```bash
 # 0. 输出 lessons/ 有效教训的精简行动清单（推荐分析默认；去掉 --compact 读全文，--list 只列清单）
+#    读完会在当前目录写读取回执 sporttery-lessons-read.json——第 2 步的 calc 开头校验它，没有这一步 calc 直接报错
 node scripts/sporttery_2c1.mjs lessons --compact
 
 # 1. 抓取今日（业务日）可售赛事 + 无损剪枝 + 逐场赔率变动历史（盘口走势表）
@@ -201,9 +202,10 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 ## 准确度校准闭环
 
 ```text
-每天：lessons --compact（读有效教训行动清单）→ fetch（无损剪枝+盘口走势）
+每天：lessons --compact（读有效教训行动清单，写读取回执）→ fetch（无损剪枝+盘口走势）
       → 第一段人员筛查 → 早停门控 → 第二段深查（同联赛去重+反面证据）
-      → 主代理写定 dev（evidence+reason）→ calc（证据/偏离/长赔校验 + 盘口走势核对 + 收缩 + 铁律，累积写预测快照）
+      → 主代理写定 dev（evidence+reason）→ calc（校验教训回执 → 证据/偏离/长赔校验 + 盘口走势核对 + 收缩 + 铁律
+        → 在合格候选旁重提命中的教训，累积写预测快照）
 赛后：results（官方赛果+收盘固定奖金）→ calibrate → 读 lessons 全文并在 lessons/ 新增教训文件 → 调整 λ / dev-cap / min-fair / devig
 ```
 
@@ -211,10 +213,12 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 
 复盘沉淀的经验教训放在 `lessons/` 目录，**一次复盘一个文件**，不再追加进 `SKILL.md`（v1.8.0 起；此前追加在 `SKILL.md` 末尾的 6 条已迁出）。
 
-- **每次推荐分析都要参考有效教训**：工作流 Step 0 运行 `lessons --compact` 一次输出全部有效教训的「分析时怎么用」行动清单与失效教训单行摘要（相比全文省 70% Token，检查项一字不漏；复盘或查历史背景时用不带 `--compact` 的全文模式）；`fetch` 输出末尾也会提示当前教训文件数，报告头部写明读了几份。
-- **复盘时新增**：命名 `YYYY-MM-DD-NN-<英文短横线主题>.md`，内容分「问题 / 教训 / 已落地的修正 / 分析时怎么用」四段，格式与维护规则见 [lessons/README.md](lessons/README.md)。
-- **只增不改历史**：旧教训被修正或推翻时不删除，只改它的「状态」行并在新文件里写明关联。
-- 目录随技能一起打包；用 zip 覆盖安装新版本时，本地新增的教训文件不会被删除（此前追加在 `SKILL.md` 里的教训会随文件被覆盖）。
+- **每次推荐分析都要参考有效教训**：工作流 Step 0 运行 `lessons --compact` 一次输出全部有效教训的「分析时怎么用」行动清单与失效教训单行摘要（相比全文省 70% Token，检查项一字不漏；复盘或查历史背景时用不带 `--compact` 的全文模式）；`fetch` 输出末尾会提示教训是否已读，报告头部照抄 `calc` 打印的「已读经验教训」一行。
+- **读没读由脚本校验（v1.11.0）**：`lessons --compact`（或全文模式）读完后在当前目录写读取回执 `sporttery-lessons-read.json`（读取时间 + 教训目录内容摘要）；`calc` 开头校验——没有回执、回执超过 4 小时、或教训文件在读取之后有新增/修改，直接报错退出，不出任何推荐。`--list` 只列清单，不算读过。预测快照记录本次读了几份（`lessonsRead`）。
+- **出推荐时在候选旁重提（v1.11.0）**：每份教训头部有「适用」标签（全部 / 正路 / 逆正路 / 不败方向 / 净胜球方向 / 让球盘 / 胜平负 / 高偏离 / 早于开盘 / 盘口已动）。`calc` 按每条合格候选的特征匹配有效教训，在单场评估之后输出「教训对照」——把命中教训的「分析时怎么用」连同适用的场次编号重新打印一遍，并把教训文件名写进该候选的快照记录（`lessons`），复盘时能看到哪条教训当时提醒过、仍然犯了错。没有标签或标签写错的教训，`lessons` 子命令会打 ⚠。
+- **复盘时新增**：命名 `YYYY-MM-DD-NN-<英文短横线主题>.md`，内容分「问题 / 教训 / 已落地的修正 / 分析时怎么用」四段，格式、适用标签表与维护规则见 [lessons/README.md](lessons/README.md)。
+- **只增不改历史**：旧教训被修正或推翻时不删除，只改它的「状态」行并在新文件里写明关联；**同时在新文件头部写 `- 作废：<旧文件名>` / `- 修正：<旧文件名>`**，脚本以新文件里的声明为准——被声明作废的旧教训即使状态行还写着「有效」也按已作废处理。
+- 目录随技能一起打包；用 zip 覆盖安装新版本时，本地新增的教训文件不会被删除，但包内已有的同名文件会被覆盖（本地改过的状态行会被还原——所以作废 / 修正关系要写在新文件里；此前追加在 `SKILL.md` 里的教训会随文件被覆盖）。
 
 `calibrate` 输出以下指标，用于回答"你的判断到底有没有跑赢市场"：
 
@@ -260,6 +264,8 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 | `--no-history` | - | （fetch）跳过赔率变动历史抓取 |
 | `--show-skipped` | - | （fetch）展示被无损剪枝跳过场次的盘口走势（默认省略以省输出 Token） |
 | `--compact` | - | （lessons）仅输出有效教训的「分析时怎么用」行动清单与失效教训单行摘要（省 Token） |
+| `--receipt` | `./sporttery-lessons-read.json` | （lessons / calc / fetch）教训读取回执路径；`lessons` 与 `calc` 不在同一目录运行时两边传同一路径 |
+| `--lessons-dir` | 技能目录下的 `lessons/` | （calc）校验回执与匹配「教训对照」所用的教训目录（`lessons` 子命令对应 `--dir`） |
 
 ## 输出示例
 
@@ -289,7 +295,8 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 
 - **反幻觉**：calc 只认 `--data` 文件里来自官方 API 的固定奖金，AI 报的价格一律不采信；API 缺字段就如实弃盘，严禁编造伤停/球队/奖金数据；赛果与收盘价同样只取官方接口（`results`），不靠检索。
 - **偏离自主判定 + 结构守门**：AI 综合多维度证据提交 dev（pp），脚本守结构上限——±20pp 硬上限、相对上限（≤公允 50%）、让球盘净胜球方向封顶 12pp、±1 盘不败方向封顶 16pp（超 12pp 须证据尚未被定价）、长赔防护（公允 <18% 拒收）、无可核验证据拒收。候选集中在让球盘某一类方向（>2/3）打印结构提示；calibrate 分池 ROI 分别检验不败方向与净胜球方向。
-- **防凑线**：方向缺口表默认隐藏，拒收消息不再提示"还差多少 pp"；快照按运行累积，证据不变的 dev 上调被拒收，换方向与补证据后上调被标记。
+- **防凑线**：方向缺口表默认隐藏，拒收消息不再提示"还差多少 pp"；快照按运行累积，证据不变的 dev 上调被拒收，换方向与补证据后上调被标记；同一来源链接随被拒收的候选提交过、再把日期改晚重提的，按「改写证据日期」拒收（v1.11.0）。
+- **教训参考有脚本强制（v1.11.0）**：没读教训 `calc` 不出推荐（读取回执校验）；出推荐时脚本按候选特征把命中的教训重提在候选旁并记进快照；教训的作废 / 修正关系以新教训头部的声明为准，覆盖安装不会让已作废的教训复活。
 - **客观的"已被定价"判断**：fetch 拉取每场官方赔率变动历史，calc 对照证据日期标注 早于开盘 / 顺势 / 逆势 / 未动，取代"模型自报日期 vs 抓取日"的弱校验。
 - **判断收敛与约束**：两段式检索模板 + 参考锚点让同样的证据 → 同样的 dev；数值主观性由 λ 收缩、各上限与 calibrate 校准约束——判断跑赢市场就放宽，跑不赢就收敛。
 - **公允概率与收缩**：Shin 去水的市场概率是锚点，dev 是边际主张，收缩系数防止过度自信，校准数据决定参数。
@@ -303,7 +310,7 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 ```text
 ├── SKILL.md                      # Skill 主入口（精简核心执行手册）：铁律 + 工作流 + 检索与早停 + 输出格式
 ├── README.md
-├── pack.sh                       # 一键打包为 <技能名>-v<版本>.zip（按文件清单打包，产物不进版本库）
+├── pack.sh                       # 一键打包为 <技能名>-v<版本>.zip（按文件清单打包，打包前校验文档链接/版本同步/脚本语法/教训标签，产物不进版本库）
 ├── references/                   # 按需参考文档（日常推荐分析按需读，节省常驻上下文）
 │   ├── methodology.md            # 回测依据、让球语义与完整 CLI 参数手册
 │   ├── review-calibrate.md       # 复盘模式流程与 calibrate 指标解读
@@ -328,6 +335,7 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 
 | 版本 | 日期 | 主要变更 |
 |------|------|----------|
+| v1.11.0 | 2026-12-11 | **教训参考由脚本强制**：此前「每次推荐先读教训并对照」只靠 SKILL.md 文字约束，脚本不校验读没读、用没用。① **读取回执**：`lessons --compact` / 全文模式读完后写 `./sporttery-lessons-read.json`（读取时间 + 教训目录内容摘要），`calc` 开头校验——没有回执、超过 4 小时、或教训文件在读取之后有变动 → 报错退出不出推荐（`--list` 不算读过）；`calc` 头部打印「已读经验教训」一行供报告照抄，快照新增 `lessonsRead`；`fetch` 末尾提示教训是否已读；② **教训对照**：教训头部新增「适用」标签（全部 / 正路 / 逆正路 / 不败方向 / 净胜球方向 / 让球盘 / 胜平负 / 高偏离 / 早于开盘 / 盘口已动），`calc` 按合格候选特征匹配有效教训，在单场评估后重印命中教训的行动清单与适用场次，并把教训文件名写进候选的快照记录（`lessons`）；现有 6 份教训已补标签，未标注或标签写错时 `lessons` 打 ⚠；③ **作废 / 修正以新教训的声明为准**：新教训头部可写 `- 作废：<旧文件名>` / `- 修正：<旧文件名>`，被声明作废的旧教训即使状态行仍是「有效」也按已作废处理——zip 覆盖安装把旧文件状态行还原时，已作废的教训不会复活；④ **改写证据日期重提改由脚本拦**：同一场、同一来源链接随被拒收的候选提交过，再把日期改晚重提 → 拒收（首次日期按运行累积进快照 `rejectedEvidenceDates`）；新增 `--receipt`、`--lessons-dir` 参数；⑤ **`pack.sh` 打包前新增三项校验**（任一不过即报错、不生成 zip）：`README.md` 必须出现当前版本号、脚本须通过 `node --check`、教训头部「适用」标签必须都能被脚本识别（未标注只提示），并按文件名把 `sporttery-*.json` / `picks.json` 从包内目录里排除（在 `scripts/`、`lessons/` 里跑过分析也不会把读取回执等数据文件打进包），打包摘要增加「适用」标签校验结果。SKILL.md Step 0 / Step 5 / 报告模板 / 红线、`lessons/README.md`（格式、适用标签表、维护规则）、`references/review-calibrate.md` 与 `references/methodology.md` 同步。阈值、门槛与其余守门逻辑不变 |
 | v1.10.0 | 2026-12-10 | **检索回归主代理串行执行（移除 Subagent 分批抽取）**：v1.9.0 引入的轻量 Subagent Map-Reduce 隔离检索整体移除——新闻搜索一律由主代理按 Step 4 精简两段式模板直接执行，不再派发子代理（无环境差异、无回退分支，早停门控与 dev 终审本就只在主代理上下文进行）；删除 `references/subagent-protocol.md`，`fetch` 不再输出「建议分批」清单（待筛查清单仍按联赛分组），SKILL.md 与 README 同步；`pack.sh` 打包前新增校验——`SKILL.md` 链接到的 `references/` 文档必须真实存在（死链接直接报错），打包摘要增加参考文档文件名清单，并修复 macOS 自带 bash 3.2 下变量后紧跟全角字符被拼进变量名导致的 `unbound variable` 中断（两处加花括号）。其余检索节流（时间窗限定词、摘要优先）、Query 去重、早停门控与全部守门逻辑不变 |
 | v1.9.0 | 2026-12-10 | **零损命中率的 Token 深度优化**：① **轻量 Subagent 分批抽取协议（Map-Reduce 隔离）**：新增 `references/subagent-protocol.md`，待筛查 ≥5 场且环境支持 Subagent 时按 4–6 场/批并发派发轻量模型执行机械检索与 JSON 事实摘录（子代理严禁定 dev/盘池，网页噪声在子上下文销毁），主代理在干净上下文中执行早停门控与 dev 终审（≤4 场或无 Subagent 环境自动回退）；`fetch` 对 ≥5 场自动打印建议分批清单；② **脚本无损剪枝**：`fetch` 新增与 `calc` 100% 同源的确定性剪枝（深盘 / 已开赛 / 无可串玩法 / 结构上限内无可达正 EV 方向，不暴露任何方向缺口），标注 `⛔跳过`、默认省略跳过场次的盘口走势、标出 `★异动(≥2pp)`、按联赛分组输出待筛查清单，且仅剩 0–1 个联赛时提示直接弃盘免搜索；③ **Query 合并去重与早停门控**：正路场由 3 条合并为对称 2 条、同联赛动机/赛程查询合并为 1 次、第二段深查压缩为 2 条高密度查询（前瞻+状态+净胜球 / 反面证据+环境隐患）、统一加时间窗与摘要优先节流，两段之间新增早停门控拦截已定价旧闻与必被逆正路门槛拒收场次；④ **常驻 Prompt 与教训瘦身**：`SKILL.md` 拆分为精简核心执行手册与 `references/` 按需参考文档（`subagent-protocol.md` / `methodology.md` / `review-calibrate.md` / `fallback-report.md`），`lessons` 新增 `--compact` 行动清单模式，`pack.sh` 白名单加入 `references/`（v1.10.0 起 Subagent 层已移除，`subagent-protocol.md` 已删除） |
 | v1.8.0 | 2026-12-08 | **经验教训独立成目录**：新增 `lessons/` 目录，一次复盘一个教训文件（问题 / 教训 / 已落地的修正 / 分析时怎么用），不再追加进 `SKILL.md`；`SKILL.md` 末尾的「历史教训」附录已清理，原有 6 条迁为 6 个文件；工作流新增 Step 0——每次推荐分析先读完全部教训文件，报告头部写明读了几份；新增 `lessons` 子命令（一次输出全部教训全文，`--list` 只列清单），`fetch` 输出末尾提示教训文件数；复盘模式第 5 步改为在 `lessons/` 新增文件，旧教训被修正时只改状态行不删除；`pack.sh` 改为按文件清单（白名单）打包——`SKILL.md` / `scripts/` / `lessons/` 缺失即报错，运行时数据文件不再可能被打进包，打包摘要打印经验教训文件数 |

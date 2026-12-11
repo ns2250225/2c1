@@ -4,6 +4,7 @@
 - 对应版本：v1.4.0
 - 状态：有效
 - 关联：2026-12-07-01-hhad-concentration-public-injuries.md（本条是它的反向风险）
+- 适用：让球盘
 
 ## 问题
 

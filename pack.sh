@@ -7,9 +7,16 @@
 # 包内内容（白名单）:
 #   SKILL.md  README.md  scripts/  references/  examples/  lessons/
 # lessons/ 是经验教训目录（一次复盘一个文件），references/ 是按需参考文档，必须随技能一起打包。
-# 打包前校验 SKILL.md 链接到的 references/ 文档都真实存在，死链接直接报错（防止文档被删后打包出缺文档的技能）。
+# 打包前校验（任一不过即报错，不生成 zip）:
+#   1. SKILL.md 链接到的 references/ 文档都真实存在（防止文档被删后打包出缺文档的技能）
+#   2. README.md 里出现当前版本号 v<版本>（防止版本历史 / 安装章节没同步就打包）
+#   3. scripts/sporttery_2c1.mjs 通过 node --check 语法检查
+#   4. lessons/ 下教训文件头部的「适用」标签都能被脚本识别（写错的标签会让 calc 的「教训对照」漏掉这份教训）；
+#      没有标签的有效教训只提示不报错
+#   3、4 需要 node；没有 node 时跳过并提示。
 # 运行时产生的数据文件（sporttery-matches-*.json / sporttery-predictions-*.json /
-# sporttery-results.json / picks.json）、.git、旧 zip、pack.sh 本身都不在清单里，不会进包。
+# sporttery-results.json / sporttery-lessons-read.json / picks.json）、.git、旧 zip、pack.sh 本身都不在清单里，不会进包；
+# 即使有人在 scripts/、lessons/ 等清单内目录里跑过分析，这些数据文件也会被按文件名排除。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,6 +60,34 @@ for target in $(grep -o 'references/[A-Za-z0-9._-]*\.md' SKILL.md | sort -u); do
   [ -f "$target" ] || { echo "错误: SKILL.md 引用的参考文档 $target 不存在（死链接），请先修复 SKILL.md 或补齐文档" >&2; exit 1; }
 done
 
+# README 必须已同步到当前版本（版本历史与安装章节都会出现 v<版本>）
+if [ -f README.md ] && ! grep -q "v${SKILL_VERSION}" README.md; then
+  echo "错误: README.md 里找不到 v${SKILL_VERSION}（版本历史 / 安装章节未同步），请先更新 README 再打包" >&2
+  exit 1
+fi
+
+# 脚本语法检查 + 教训「适用」标签校验（需要 node；lessons --list 只列清单，不写读取回执）
+LESSON_TAG_CHECK="未校验（未找到 node）"
+if command -v node >/dev/null 2>&1; then
+  node --check scripts/sporttery_2c1.mjs \
+    || { echo "错误: scripts/sporttery_2c1.mjs 语法检查未通过" >&2; exit 1; }
+  LESSON_LIST="$(node scripts/sporttery_2c1.mjs lessons --list 2>&1)" \
+    || { echo "错误: 运行 lessons --list 失败:" >&2; echo "${LESSON_LIST}" >&2; exit 1; }
+  if grep -q '未识别的标签' <<<"${LESSON_LIST}"; then
+    echo "错误: 教训文件头部的「适用」标签有脚本不认识的写法（可用标签见 lessons/README.md）:" >&2
+    grep '未识别的标签' <<<"${LESSON_LIST}" >&2
+    exit 1
+  fi
+  LESSON_TAG_CHECK="已校验，全部可识别"
+  if grep -q '没有可用的「适用」标签' <<<"${LESSON_LIST}"; then
+    echo "提示: 有效教训里有未标「适用」标签的，calc 不会在候选旁重提它们:" >&2
+    grep '没有可用的「适用」标签' <<<"${LESSON_LIST}" >&2
+    LESSON_TAG_CHECK="已校验，但有未标注的教训（见上方提示）"
+  fi
+else
+  echo "提示: 未找到 node，跳过脚本语法检查与教训「适用」标签校验" >&2
+fi
+
 # 经验教训文件数（README.md 与下划线开头的文件是说明/模板，不算教训文件，与脚本 lessons 子命令口径一致）
 LESSON_COUNT=0
 for f in lessons/*.md; do
@@ -71,6 +106,7 @@ EXCLUDES=(
   --exclude='node_modules' --exclude='__pycache__'
   --exclude='.DS_Store'    --exclude='Thumbs.db' --exclude='desktop.ini'
   --exclude='*.zip'
+  --exclude='sporttery-*.json' --exclude='picks.json'
 )
 
 # 先复制到临时目录（保证包内干净，且 zip 顶层为技能名目录），再打包
@@ -121,7 +157,7 @@ fi
 # 结果摘要
 echo "已生成: $ZIP_FILE ($(du -h "$ZIP_FILE" | cut -f1))"
 echo "技能: $SKILL_NAME v${SKILL_VERSION}｜包内: ${INCLUDES[*]}"
-echo "参考文档: $REF_COUNT 个（${REF_FILES[*]}）｜经验教训文件: $LESSON_COUNT 个"
+echo "参考文档: $REF_COUNT 个（${REF_FILES[*]}）｜经验教训文件: $LESSON_COUNT 个｜「适用」标签: ${LESSON_TAG_CHECK}"
 echo "---- 包内文件 ----"
 if command -v unzip >/dev/null 2>&1; then
   unzip -l "$ZIP_FILE"

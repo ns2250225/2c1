@@ -5,7 +5,8 @@
 // calc     : 按"每场EV>+8%、不同联赛、凯利仓位减半"三条铁律评估候选、生成 2串1 组合
 // results  : 从竞彩网官方 API 抓取指定业务日的赛果与收盘固定奖金
 // calibrate: 用实际赛果校准判断质量（Brier/命中数/串关命中率/经验 λ/CLV/分池 ROI）
-// lessons  : 输出技能目录 lessons/ 下的全部经验教训文件（每次推荐分析前必读，复盘后新增）
+// lessons  : 输出技能目录 lessons/ 下的全部经验教训文件（每次推荐分析前必读，复盘后新增），读完写读取回执；
+//            calc 开头校验回执（没读过教训不出推荐），并把命中合格候选的教训在候选旁重提
 //
 // 用法:
 //   node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history] [--show-skipped]
@@ -15,10 +16,12 @@
 //       [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16]
 //       [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save]
 //       [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]
+//       [--receipt FILE] [--lessons-dir DIR]
 //   node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]
 //   node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE
-//   node sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR]
+//   node sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FILE]
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -672,11 +675,15 @@ async function fetchMatches() {
       `\n⚠ ${historyFail} 场赔率历史抓取失败：这些场次 calc 时无法做盘口走势核对，将回退到证据日期校验。`
     );
 
-  const lessonCount = lessonFiles().length;
-  if (lessonCount)
+  const lessons = loadLessons();
+  if (lessons.items.length) {
+    const st = lessonsReceiptState(lessons, arg("--receipt", LESSONS_RECEIPT));
     console.log(
-      `\n提示：经验教训目录 lessons/ 下共 ${lessonCount} 个文件，提交候选前须先读完行动清单（运行本脚本的 lessons --compact 子命令，SKILL.md Step 0）。`
+      st.ok
+        ? `\n经验教训：lessons/ 下共 ${lessons.items.length} 个文件，本次已读（${st.receipt.readAt.slice(0, 16)}，回执有效）。`
+        : `\n⚠ 经验教训尚未就绪：${st.reason}。calc 会因此拒绝计算——提交候选前先运行本脚本的 lessons --compact 子命令读完行动清单（SKILL.md Step 0）。`
     );
+  }
 }
 
 // ---------------- lessons ----------------
@@ -709,9 +716,98 @@ function extractSection(text, heading) {
   return body || null;
 }
 
+// 读取回执：lessons 子命令（--compact 或全文）读完后写入，calc 开头校验。
+// 没有回执 / 回执过期 / 教训目录在读取之后有变动 → calc 拒绝计算（Step 0 不再只靠文字约束）
+const SELF = fileURLToPath(import.meta.url);
+const LESSONS_RECEIPT = "./sporttery-lessons-read.json";
+const LESSONS_RECEIPT_MAX_AGE_H = 4;
+
+// 教训头部「适用」标签 → 候选特征。calc 按合格候选的特征匹配有效教训，
+// 在出推荐的那一刻把对应的「分析时怎么用」再打印到候选旁（读过 ≠ 用上）
+const LESSON_HIGH_DEV = 0.12;
+const LESSON_TAGS = {
+  全部: () => true,
+  正路: (e) => e.lane === "fav",
+  逆正路: (e) => e.lane === "anti-fav",
+  不败方向: (e) => e.kind === "nolose",
+  净胜球方向: (e) => e.kind === "margin",
+  让球盘: (e) => e.pool === "hhad",
+  胜平负: (e) => e.pool === "had",
+  高偏离: (e) => e.dev >= LESSON_HIGH_DEV - 1e-9,
+  早于开盘: (e) =>
+    !!e.mv?.evidenceDate && !!e.mv?.openAt && e.mv.evidenceDate < e.mv.openAt.slice(0, 10),
+  盘口已动: (e) => e.mv?.tag === "with" || e.mv?.tag === "against",
+};
+
+// 一次读入全部教训文件并算出「实际生效状态」：
+//   - 自身「状态」行含「有效」且不含「已作废」→ 自身有效（与此前口径一致）
+//   - 另一份自身有效的教训在头部写了「- 作废：<本文件名>」→ 视为已作废；写了「- 修正：<本文件名>」→ 仍有效但标注以对方为准
+//     （作废/修正关系记在新文件里：zip 覆盖安装把旧文件的状态行还原成「有效」时，本地新增的教训仍能让它保持作废）
+function loadLessons(dir = LESSONS_DIR) {
+  const items = lessonFiles(dir).map((f) => {
+    const text = fs.readFileSync(f.path, "utf8").replace(/^﻿/, "");
+    const head = text.split(/^##\s+/m)[0];
+    const field = (label) =>
+      head.match(new RegExp(`^[-*]\\s*${label}[：:]\\s*(.+)$`, "m"))?.[1].trim() ?? null;
+    const fileNames = (s) => (s ? (s.match(/[A-Za-z0-9._-]+\.md/g) ?? []) : []);
+    const status = field("状态") ?? "未标注";
+    const tags = (field("适用") ?? "").split(/[,，、;；\s]+/).filter(Boolean);
+    return {
+      ...f,
+      text,
+      title: text.match(/^#\s+(.+)$/m)?.[1].trim() ?? "（无标题）",
+      status,
+      selfEffective: /有效/.test(status) && !/已作废/.test(status),
+      tags,
+      unknownTags: tags.filter((t) => !Object.hasOwn(LESSON_TAGS, t)),
+      retires: fileNames(field("作废")),
+      amends: fileNames(field("修正")),
+      retiredBy: [],
+      amendedBy: [],
+      howTo: extractSection(text, "分析时怎么用") ?? extractSection(text, "教训"),
+    };
+  });
+  const byName = new Map(items.map((i) => [i.name, i]));
+  for (const it of items) {
+    if (!it.selfEffective) continue;
+    for (const n of it.retires) if (n !== it.name) byName.get(n)?.retiredBy.push(it.name);
+    for (const n of it.amends) if (n !== it.name) byName.get(n)?.amendedBy.push(it.name);
+  }
+  for (const it of items) it.effective = it.selfEffective && !it.retiredBy.length;
+  const hash = crypto.createHash("sha256");
+  for (const it of items) hash.update(`${it.name}\n${it.text}\n`);
+  return { dir, items, digest: hash.digest("hex").slice(0, 16) };
+}
+
+// 回执是否仍然有效；教训目录为空时无需回执
+function lessonsReceiptState(lessons, receiptPath) {
+  if (!lessons.items.length) return { ok: true, receipt: null };
+  if (!fs.existsSync(receiptPath))
+    return { ok: false, reason: `未找到读取回执 ${receiptPath}（本次分析还没有读教训）` };
+  let r;
+  try {
+    r = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+  } catch {
+    return { ok: false, reason: `读取回执 ${receiptPath} 不是合法 JSON` };
+  }
+  if (r?.digest !== lessons.digest)
+    return {
+      ok: false,
+      reason: `教训目录在上次读取（${r?.readAt ?? "时间未知"}）之后有变动（新增或修改了教训文件），或回执对应的不是本技能的 lessons/ 目录`,
+    };
+  const ageH = (Date.now() - Number(r.readAtMs)) / 3600000;
+  if (!Number.isFinite(ageH) || ageH < 0 || ageH > LESSONS_RECEIPT_MAX_AGE_H)
+    return {
+      ok: false,
+      reason: `读取回执已过期（读取于 ${r.readAt ?? "?"}，有效期 ${LESSONS_RECEIPT_MAX_AGE_H} 小时）`,
+    };
+  return { ok: true, receipt: r };
+}
+
 function runLessons() {
   const dir = path.resolve(arg("--dir", LESSONS_DIR));
-  const files = lessonFiles(dir);
+  const lessons = loadLessons(dir);
+  const files = lessons.items;
   if (!files.length) {
     console.log(
       `经验教训目录暂无教训文件：${dir}\n复盘后按 lessons/README.md 的命名与格式新增（一次复盘一个文件）。`
@@ -726,37 +822,88 @@ function runLessons() {
       ? "精简行动清单模式（省 token）：仅输出有效教训的「分析时怎么用」；复盘或需查历史详情时去掉 --compact 读全文。"
       : "全文模式：推荐分析前须全部读完，逐条对照「分析时怎么用」；状态不是「有效」的，以修正它的那份教训为准。";
   console.log(`== 经验教训：共 ${files.length} 个文件（${dir}）==\n${modeNote}`);
-  let activeCount = 0;
-  let retiredCount = 0;
+  // 实际生效状态：被别的教训声明作废时，以声明为准（旧文件自己的状态行可能已被覆盖安装还原）
+  const statusShown = (f) =>
+    f.retiredBy.length
+      ? `已被 ${f.retiredBy.join("、")} 作废（由该文件头部的「作废」行声明；本文件状态行原文：${f.status}）`
+      : f.status;
+  const amendNote = (f) =>
+    f.amendedBy.length ? `已被 ${f.amendedBy.join("、")} 修正：两者不一致时以后者为准` : null;
   for (const f of files) {
-    const text = fs.readFileSync(f.path, "utf8").replace(/^﻿/, "");
-    const title = text.match(/^#\s+(.+)$/m)?.[1].trim() ?? "（无标题）";
-    const status = text.match(/^[-*]\s*状态[：:]\s*(.+)$/m)?.[1].trim() ?? "未标注";
     if (listOnly) {
-      console.log(`- ${f.name}\n    ${title}\n    状态：${status}`);
+      console.log(
+        `- ${f.name}\n    ${f.title}\n    状态：${statusShown(f)}` +
+          (amendNote(f) ? `\n    ${amendNote(f)}` : "") +
+          `\n    适用：${f.tags.length ? f.tags.join("、") : "（未标注，calc 不会在候选旁重提）"}`
+      );
     } else if (compact) {
-      const isEffective = /有效/.test(status) && !/已作废/.test(status);
-      if (!isEffective) {
-        retiredCount++;
-        console.log(`\n[已失效/已替换] ${f.name}｜状态：${status}`);
+      if (!f.effective) {
+        console.log(`\n[已失效/已替换] ${f.name}｜状态：${statusShown(f)}`);
         continue;
       }
-      activeCount++;
-      const howTo = extractSection(text, "分析时怎么用") ?? extractSection(text, "教训");
-      const statusExtra = status === "有效" ? "" : `\n  状态说明：${status}`;
-      console.log(
-        `\n[${f.name}] ${title}${statusExtra}\n${howTo ?? text.trimEnd()}`
-      );
+      const extra = [f.status === "有效" ? null : `状态说明：${f.status}`, amendNote(f)]
+        .filter(Boolean)
+        .map((x) => `\n  ${x}`)
+        .join("");
+      console.log(`\n[${f.name}] ${f.title}${extra}\n${f.howTo ?? f.text.trimEnd()}`);
     } else {
-      console.log(`\n===== ${f.name} =====\n${text.trimEnd()}`);
+      const derived = [f.retiredBy.length ? `状态以此为准：${statusShown(f)}` : null, amendNote(f)]
+        .filter(Boolean)
+        .map((x) => `\n（脚本判定）${x}`)
+        .join("");
+      console.log(`\n===== ${f.name} =====${derived}\n${f.text.trimEnd()}`);
     }
   }
+  const active = files.filter((f) => f.effective);
+  const retiredCount = files.length - active.length;
   if (compact) {
     console.log(
-      `\n== 以上共 ${files.length} 份教训（有效 ${activeCount} 份，已失效/替换 ${retiredCount} 份；最近一份 ${files.at(-1).name}）==`
+      `\n== 以上共 ${files.length} 份教训（有效 ${active.length} 份，已失效/替换 ${retiredCount} 份；最近一份 ${files.at(-1).name}）==`
     );
   } else if (!listOnly) {
     console.log(`\n== 以上共 ${files.length} 个经验教训文件 ==`);
+  }
+  for (const f of files)
+    if (f.unknownTags.length)
+      console.log(
+        `⚠ ${f.name}：「适用」里有未识别的标签 ${f.unknownTags.join("、")}（可用：${Object.keys(LESSON_TAGS).join("、")}），calc 不会按它匹配候选`
+      );
+  const untagged = active.filter((f) => !f.tags.some((t) => Object.hasOwn(LESSON_TAGS, t)));
+  if (untagged.length)
+    console.log(
+      `⚠ ${untagged.length} 份有效教训没有可用的「适用」标签（${untagged.map((f) => f.name).join("、")}）：calc 不会在候选旁重提它们，只能靠本次阅读记住`
+    );
+  if (listOnly) return;
+  // 读取回执：只有真正输出了教训内容（行动清单或全文）才写；--list 不算读过
+  const receiptPath = arg("--receipt", LESSONS_RECEIPT);
+  const readAt = nowBeijing();
+  try {
+    fs.writeFileSync(
+      receiptPath,
+      JSON.stringify(
+        {
+          readAt,
+          readAtMs: Date.now(),
+          mode: compact ? "compact" : "full",
+          dir,
+          total: files.length,
+          active: active.length,
+          retired: retiredCount,
+          latest: files.at(-1).name,
+          digest: lessons.digest,
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    console.log(
+      `读取回执已写入：${receiptPath}（calc 开头会校验：没有回执、超过 ${LESSONS_RECEIPT_MAX_AGE_H} 小时、或教训文件在此之后有变动 → 拒绝计算，需重新运行本命令）`
+    );
+  } catch (e) {
+    console.log(
+      `⚠ 读取回执写入失败（${e?.message ?? e}）：calc 将因找不到回执而拒绝计算。请在可写目录运行，或用 --receipt FILE 指定回执路径（calc 传同一路径）`
+    );
   }
 }
 
@@ -778,6 +925,17 @@ function runCalc() {
     die("calc 需要 --data <matches.json> 和 --picks <picks.json>");
   const data = loadJson(dataPath, "赛事数据");
   const input = loadJson(picksPath, "候选");
+
+  // Step 0 校验：本次分析必须先读过教训（lessons 子命令写入读取回执），否则不出任何推荐
+  const lessonsDoc = loadLessons(path.resolve(arg("--lessons-dir", LESSONS_DIR)));
+  const lessonsState = lessonsReceiptState(lessonsDoc, arg("--receipt", LESSONS_RECEIPT));
+  if (!lessonsState.ok)
+    die(
+      `经验教训校验未通过：${lessonsState.reason}。\n` +
+        `请先在当前目录运行  node "${SELF}" lessons --compact  读完行动清单（SKILL.md Step 0），再跑 calc。\n` +
+        `回执只能由 lessons 子命令写入，不要手写或改动回执文件。`
+    );
+  const lessonsRead = lessonsState.receipt;
 
   const bankroll = Number(arg("--bankroll", input.bankroll));
   if (!Number.isFinite(bankroll) || bankroll <= 0) die("银行库 B 必须为正数");
@@ -895,6 +1053,26 @@ function runCalc() {
   for (const c of prev?.candidates ?? [])
     if (!c.dropped && c.matchNumStr) prevByMatch.set(c.matchNumStr, c);
 
+  // 被拒收过的证据：同一场、同一来源链接首次提交时写的日期（按运行累积进快照）。
+  // 拒收后把同一链接的日期改晚再提交 = 改写证据日期重提（2026-12-08 教训里靠文字约束的一条，改由脚本拦）
+  const evUrlKey = (u) => String(u).replace(/#.*$/, "").replace(/\/+$/, "");
+  const rejectedEvDates = {};
+  const noteRejectedEv = (matchNum, evidence) => {
+    if (!matchNum) return;
+    for (const i of normEvidence(evidence)) {
+      if (!i.url || !i.date) continue;
+      const byUrl = (rejectedEvDates[matchNum] ??= {});
+      const k = evUrlKey(i.url);
+      if (!byUrl[k] || i.date < byUrl[k]) byUrl[k] = i.date;
+    }
+  };
+  if (prev?.rejectedEvidenceDates && typeof prev.rejectedEvidenceDates === "object")
+    for (const [n, byUrl] of Object.entries(prev.rejectedEvidenceDates))
+      for (const [u, d] of Object.entries(byUrl ?? {}))
+        noteRejectedEv(n, [{ src: "媒体", date: d, url: u }]);
+  for (const c of prev?.candidates ?? [])
+    if (c.status !== "合格") noteRejectedEv(c.matchNumStr, c.evidence);
+
   // 候选池结构：让球盘过度集中 = "追逐高赔缺口"的结构性偏差（2026-12-07 复盘教训）
   const poolSub = { had: 0, hhad: 0, hhadNoLose: 0 };
   const laneSub = { fav: 0, antiFav: 0 };
@@ -945,6 +1123,7 @@ function runCalc() {
       rec.rejectReason = reason;
       rejected.push({ raw: p, match: m, reason });
       records.push(rec);
+      if (m) noteRejectedEv(p.matchNumStr, p.evidence);
     };
     if (!m) {
       reject("编号在赛事数据中不存在");
@@ -1130,6 +1309,19 @@ function runCalc() {
       );
       continue;
     }
+    // 拒收后改写证据日期重提：同一场、同一来源链接此前随被拒收的候选提交过，这次日期变晚了
+    const redated = evItems
+      .map((i) => ({
+        i,
+        first: i.url ? rejectedEvDates[p.matchNumStr]?.[evUrlKey(i.url)] : null,
+      }))
+      .find((x) => x.first && x.i.date && x.i.date > x.first);
+    if (redated) {
+      reject(
+        `证据日期被改写：来源链接 ${redated.i.url} 在本场此前被拒收的提交里写的日期是 ${redated.first}，本次改成了 ${redated.i.date}。同一篇报道的日期不会变晚——脚本拒收后不得改写证据日期重提；确有更新的消息，请换成那篇新报道自己的链接`
+      );
+      continue;
+    }
     if (!(prob < 1)) {
       reject(`判断概率 ${pct(prob, 1)} ≥ 100%，不成立，拒收`);
       continue;
@@ -1306,8 +1498,20 @@ function runCalc() {
       devWarn,
       mv,
       lane,
+      kind,
+      rec,
       evLine,
     });
+  }
+
+  // 教训对照：按合格候选的特征匹配带「适用」标签的有效教训，命中的教训名写进该候选的快照记录
+  const lessonHits = [];
+  for (const ls of lessonsDoc.items) {
+    if (!ls.effective) continue;
+    const hit = evaluated.filter((e) => ls.tags.some((t) => Object.hasOwn(LESSON_TAGS, t) && LESSON_TAGS[t](e)));
+    if (!hit.length) continue;
+    lessonHits.push({ ls, hit });
+    for (const e of hit) (e.rec.lessons ??= []).push(ls.name);
   }
 
   console.log(`银行库 B：${bankroll} 元｜串关腿数：${legs}｜EV 铁线：+${minEv * 100}%`);
@@ -1328,6 +1532,10 @@ function runCalc() {
   console.log(
     `证据时效：证据日期比开盘日早不超过 ${openGraceDays} 天的，按开盘以来的盘口走势核对（--open-grace-days 可调）；更早的视为初盘已定价`
   );
+  if (lessonsRead)
+    console.log(
+      `已读经验教训：${lessonsRead.total} 份（有效 ${lessonsRead.active} 份，已失效/替换 ${lessonsRead.retired} 份；最近一份 ${lessonsRead.latest}；${lessonsRead.mode === "compact" ? "行动清单" : "全文"}模式，读取于 ${String(lessonsRead.readAt).slice(0, 16)}）——报告头部「已读经验教训」一行照此填写`
+    );
   if (!picks.length)
     console.log(
       "picks 为空：今日没有任何场次检索到可核验的信息增量 → 今日弃盘（弃盘本身就是纪律）。"
@@ -1416,6 +1624,19 @@ function runCalc() {
     console.log(
       `⛔ ${r.raw?.matchNumStr ?? r.match?.matchNumStr ?? "?"}｜${r.reason}`
     );
+  }
+  if (lessonHits.length) {
+    console.log(
+      "\n== 教训对照（脚本按合格候选的特征匹配有效教训；报告里每条合格候选都要逐条写明对照结论，对照不过的候选归入弃盘） =="
+    );
+    for (const { ls, hit } of lessonHits) {
+      const who =
+        hit.length === evaluated.length && ls.tags.includes("全部")
+          ? "全部合格候选"
+          : hit.map((e) => e.match.matchNumStr).join("、");
+      console.log(`[${ls.name}]（适用：${ls.tags.join("、")}）→ ${who}`);
+      console.log(ls.howTo ?? `（该教训没有「分析时怎么用」一段，请读全文：lessons 子命令不带 --compact）`);
+    }
   }
   console.log();
 
@@ -1599,6 +1820,18 @@ function runCalc() {
           laneSubmissions: laneSub,
           poolSubmissions: poolSub,
           poolConcentrationWarning: poolConcWarn,
+          lessonsRead: lessonsRead
+            ? {
+                readAt: lessonsRead.readAt,
+                mode: lessonsRead.mode,
+                total: lessonsRead.total,
+                active: lessonsRead.active,
+                retired: lessonsRead.retired,
+                latest: lessonsRead.latest,
+                digest: lessonsRead.digest,
+              }
+            : null,
+          rejectedEvidenceDates: rejectedEvDates,
           candidates: [...records, ...carried],
           combos: combos.map((c) => ({
             legs: c.legsSel.map((l) => l.match.matchNumStr),
@@ -2091,7 +2324,8 @@ if (cmd === "fetch") {
       "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]\n" +
       "  node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE\n" +
-      "  node sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR]"
+      "  node sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FILE]\n" +
+      "  （calc 开头校验 lessons 写入的读取回执，可用 --receipt FILE / --lessons-dir DIR 指定路径）"
   );
   process.exit(cmd ? 1 : 0);
 }

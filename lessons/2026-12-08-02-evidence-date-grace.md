@@ -4,6 +4,7 @@
 - 对应版本：v1.7.1
 - 状态：有效
 - 关联：2026-12-08-01-favorites-structurally-excluded.md（逆正路门槛）、2026-12-07-04-nolose-direction-reclassified.md（不败方向 12pp 以上门槛）
+- 适用：早于开盘、盘口已动
 
 ## 问题
 

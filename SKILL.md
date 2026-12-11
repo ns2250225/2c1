@@ -1,6 +1,6 @@
 ---
 name: sporttery-2c1
-version: 1.10.0
+version: 1.11.0
 display_name: 竞彩2串1 · 正EV选彩助手
 display_name_en: Sporttery 2C1 Positive-EV Picker
 when_to_use: '用户提到足彩、竞彩、2串1、二串一、串关、正EV、凯利公式、仓位管理，或想让你推荐今天/明天可买的竞彩比赛组合、输出竞彩分析报告、赛后复盘赛果并校准判断时使用。'
@@ -94,7 +94,9 @@ EV / 凯利 f     = (p_used × O) − 1 ／ (O × p_used − 1) / (O − 1)
 node <skill目录>/scripts/sporttery_2c1.mjs lessons --compact
 ```
 
-`--compact` 仅输出有效教训的「分析时怎么用」行动清单与失效教训的单行状态（大幅省 Token，执行检查项 100% 完整）。全部读完并在 Step 4 定 dev 前、Step 6 写报告前各对照一遍；报告头部注明读取份数。若教训与本文件/脚本冲突，按本文件与脚本执行并指出差异。
+`--compact` 仅输出有效教训的「分析时怎么用」行动清单与失效教训的单行状态（大幅省 Token，执行检查项 100% 完整）。全部读完并在 Step 4 定 dev 前、Step 6 写报告前各对照一遍。若教训与本文件/脚本冲突，按本文件与脚本执行并指出差异。
+
+**脚本强制**：该命令读完会在当前目录写读取回执 `./sporttery-lessons-read.json`，Step 5 的 `calc` 开头校验——没有回执、回执超过 4 小时、或教训文件在读取之后有变动，`calc` 直接报错不出任何推荐（重新运行上面的命令即可；`--list` 不算读过）。与 `fetch` / `calc` 在同一目录运行；回执只能由脚本写，不得手写或改动。
 
 ### Step 1 校验输入
 
@@ -184,7 +186,9 @@ node <skill目录>/scripts/sporttery_2c1.mjs fetch --date YYYY-MM-DD
 node <skill目录>/scripts/sporttery_2c1.mjs calc --data ./sporttery-matches-YYYY-MM-DD.json --picks picks.json --bankroll 4000
 ```
 
-脚本按顺序执行：结构检查 → Shin 去水 → 偏离/证据/凑线校验 → 盘口走势核对与三大硬门槛（逆正路 / 正路逆势 / 不败 >12pp）→ 采信收缩与 EV/凯利铁律 → 跨联赛 2串1 组合（整串 EV>+8%、命中率 ≥18%、仓位减半封顶、按串关凯利排序）→ ⭐ 推荐（腿互不重复，最多 2 个），并自动累积写入预测快照 `./sporttery-predictions-<业务日>.json`（切勿删除或用 `--no-save` 试跑）。
+脚本按顺序执行：教训读取回执校验（Step 0 没做就报错）→ 结构检查 → Shin 去水 → 偏离/证据/凑线校验 → 盘口走势核对与三大硬门槛（逆正路 / 正路逆势 / 不败 >12pp）→ 采信收缩与 EV/凯利铁律 → 跨联赛 2串1 组合（整串 EV>+8%、命中率 ≥18%、仓位减半封顶、按串关凯利排序）→ ⭐ 推荐（腿互不重复，最多 2 个），并自动累积写入预测快照 `./sporttery-predictions-<业务日>.json`（切勿删除或用 `--no-save` 试跑）。
+
+**教训对照（必做）**：`calc` 在单场评估之后输出「教训对照」——脚本按每条合格候选的特征（正路 / 逆正路 / 不败方向 / 净胜球方向 / 高偏离 / 证据早于开盘 / 盘口已动等）匹配有效教训，把命中教训的行动清单重新打印在候选旁，并把教训文件名写进该候选的快照记录。对每条合格候选逐条核对命中的条目：做到了写明依据，做不到的候选归入弃盘，不进推荐。
 
 ### Step 6 输出报告（Markdown）
 
@@ -195,12 +199,12 @@ node <skill目录>/scripts/sporttery_2c1.mjs calc --data ./sporttery-matches-YYY
 
 - 抓取时间：YYYY-MM-DD HH:MM（北京时间）｜业务日：YYYY-MM-DD｜银行库：4000 元
 - 可售 X 场 → 无损跳过 S 场 → 人员筛查 A 场 → 早停/无信号弃盘 → 深查 M 场 → 提交候选 C 场 → 合格 N 场
-- 已读经验教训：K 份（lessons --compact 行动清单，最近一份 <文件名>）
+- 已读经验教训：<照抄 calc 输出头部「已读经验教训」一行的份数、最近一份文件名与读取时间；未跑 calc 的弃盘报告照抄 lessons --compact 末行>
 
 ## 单场评估
 | 场次 | 选择 | 奖金 | 公允p | dev | 采信p | EV | 凯利 | 盘口走势 | 结论 |
 |---|---|---|---|---|---|---|---|---|---|
-（每条合格候选下方列出可核验 evidence 含链接，及反面证据）
+（每条合格候选下方列出可核验 evidence 含链接、反面证据，以及「教训对照：<calc 命中的教训文件名> → 逐条对照结论」）
 
 ## 弃盘清单
 （按确定性跳过 / 筛查无信号或早停 / calc 拒收或未过线分组简明列出原因）
@@ -225,10 +229,11 @@ node <skill目录>/scripts/sporttery_2c1.mjs calc --data ./sporttery-matches-YYY
 
 - **术语**：说"固定奖金""理论返还推演"，严禁"稳赚、必中、保本、无风险、包中、稳赢"。
 - **反幻觉**：只认官方接口价格与真实检索所得的带链接 evidence；严禁编造球队、伤停、奖金或 URL。
-- **反凑线**：dev 先于 calc 写定，未过线就弃盘，不调 dev、不换方向、不改写证据日期。
+- **反凑线**：dev 先于 calc 写定，未过线就弃盘，不调 dev、不换方向、不改写证据日期（同一链接随被拒收的候选提交过，再把日期改晚重提会被脚本拒收）。
+- **教训**：不跳过 Step 0，不手写/改动读取回执；`calc`「教训对照」命中的条目逐条核对后才能推荐。
 - **正路 / 逆正路 / 让球红线**：正路不降证据标准；逆正路必须未定价；净胜球方向只吃边际证据（≤12pp）；不败方向 >12pp 须未定价；不碰公允 <18% 长赔。
 - **金额与快照**：金额为 2 元整数倍且总额不超预算；不删除/篡改 `sporttery-predictions-<业务日>.json`。
 
 ## 复盘模式
 
-用户要求"复盘 / 回顾 / 对比赛果 / 昨天准不准"时，读取 [references/review-calibrate.md](references/review-calibrate.md) 执行 `results` → `calibrate` → 全文 `lessons` → 新增教训文件（写入 `lessons/`，不追加进本文件）。
+用户要求"复盘 / 回顾 / 对比赛果 / 昨天准不准"时，读取 [references/review-calibrate.md](references/review-calibrate.md) 执行 `results` → `calibrate` → 全文 `lessons` → 新增教训文件（写入 `lessons/`，不追加进本文件；头部写「适用」标签，推翻或修正旧教训时写「作废 / 修正」行）。

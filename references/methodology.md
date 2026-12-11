@@ -80,7 +80,9 @@ scripts/sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N
     [--dev-cap 20] [--dev-rel-cap 0.5] [--hhad-cap 12] [--nolose-cap 16] [--min-fair 0.18] [--dev-ladder 8,12,16]
     [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE]
     [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]
-    评估候选 + 生成跨联赛 2串1 组合，自动累积写预测快照 sporttery-predictions-<businessDate>.json
+    [--receipt FILE] [--lessons-dir DIR]
+    先校验教训读取回执（没读过 / 超 4 小时 / 教训有变动 → 报错退出），再评估候选 + 生成跨联赛 2串1 组合，
+    输出「教训对照」（按合格候选特征匹配有效教训），自动累积写预测快照 sporttery-predictions-<businessDate>.json
 
 scripts/sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]
     抓取业务日官方赛果 + 收盘固定奖金，累积写入 sporttery-results.json（--date 缺省为昨天）
@@ -88,8 +90,9 @@ scripts/sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]
 scripts/sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE
     计算 Brier / 命中数对比 / 经验最优 λ / CLV / 盘口走势分组 / 校准分桶 / 偏离分组 / 分池 ROI / 正路·逆正路分组 / 串关实际命中率
 
-scripts/sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR]
+scripts/sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FILE]
     输出 lessons/ 目录下的经验教训（推荐分析用 --compact 读有效行动清单省 token；复盘写新教训用默认全文；--list 只列清单）
+    --compact 与全文模式读完后写读取回执 ./sporttery-lessons-read.json（--list 不写）
 ```
 
 ### 关键参数说明
@@ -109,5 +112,7 @@ scripts/sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR]
 - `--max-show` / `--max-total`：组合展示条数上限（默认 8）/ 总投入上限（元，按串关凯利贪心保留）。
 - `--show-gap`：输出方向缺口表（仅事后诊断，严禁据此填 dev 或选方向）。
 - `--show-skipped`：（fetch）展示被无损剪枝跳过场次的盘口走势。
+- `--receipt`：（lessons / calc / fetch）教训读取回执路径（默认 `./sporttery-lessons-read.json`；`lessons` 与 `calc` 不在同一目录运行时两边传同一路径）。
+- `--lessons-dir`：（calc）校验回执与匹配「教训对照」所用的教训目录（默认技能目录下的 `lessons/`；`lessons` 子命令对应的是 `--dir`）。
 
 **调参红线**：参数最终取值由 `calibrate` 累计数据决定——不要为了多出单而放宽 `--min-fair`、`--dev-rel-cap`、`--nolose-cap`、`--shrink`，或把 `--fav-min-ev` 调到 0.04 以下、关闭 `--anti-fav-gate`。picks 主格式为 `dev`（pp 数值）；旧 `claim`/`prob` 仅兼容并输出弃用警告。

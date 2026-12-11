@@ -4,6 +4,7 @@
 - 对应版本：v1.6.0
 - 状态：有效。让球方是公允 ≥60% 的强热门时，另须过 2026-12-08-01-favorites-structurally-excluded.md 的逆正路门槛
 - 关联：2026-12-07-01-hhad-concentration-public-injuries.md（被本条有条件修正）、2026-12-08-01-favorites-structurally-excluded.md
+- 适用：不败方向
 
 依据：396 场让球 ±1 官方收盘回测。
 

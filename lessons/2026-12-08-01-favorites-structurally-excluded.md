@@ -4,6 +4,7 @@
 - 对应版本：v1.7.0
 - 状态：有效
 - 关联：2026-12-07-03-longshot-bias-and-line-fitting.md、2026-12-07-04-nolose-direction-reclassified.md、2026-12-08-02-evidence-date-grace.md
+- 适用：正路、逆正路
 
 依据：同一批 2026-06~12 官方收盘 1917 场回测。
 

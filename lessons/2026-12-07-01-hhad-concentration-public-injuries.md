@@ -4,6 +4,7 @@
 - 对应版本：v1.2.0
 - 状态：有效。其中「让球盘一律封顶」对不败方向的部分，已被 2026-12-07-04-nolose-direction-reclassified.md 有条件修正
 - 关联：2026-12-07-02-hhad-overcorrection.md（本条的反向风险）、2026-12-07-04-nolose-direction-reclassified.md
+- 适用：让球盘、高偏离、盘口已动
 
 ## 问题
 
