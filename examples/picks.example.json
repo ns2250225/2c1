@@ -1,40 +1,51 @@
 {
+  "exampleOnly": true,
   "bankroll": 4000,
   "legs": 2,
-  "shrink": 0.7,
+  "screening": [
+    { "matchNumStr": "周六001", "stage": "deep-reviewed", "reason": "示例：核对赛程、近况、阵容和反面证据" },
+    { "matchNumStr": "周六002", "stage": "heuristic-stop", "reason": "示例：未找到可核验的赛前增量，早停不保证无机会" }
+  ],
   "picks": [
-    { "matchNumStr": "周六005", "pool": "had", "pick": "h", "dev": 15,
+    {
+      "matchNumStr": "周六001",
+      "pool": "hhad",
+      "pick": "a",
+      "dev": 8,
+      "reason": "虚构示例：让球 -1 的客队不败信号；对手阵容不整仍有不确定性。",
       "evidence": [
-        "[官方] 2026-12-05 俱乐部官方首发名单：巴列卡诺主力中卫伤缺，替补中卫首发 https://example.com/official-lineup",
-        "[媒体] 2026-12-05 踢球者：贝蒂斯近 5 场 xG 全面落后，客场状态低迷 https://example.com/kicker-report"
+        {
+          "factId": "fixture-123456-home-suspension",
+          "matchId": 123456,
+          "src": "official",
+          "role": "primary",
+          "text": "示例俱乐部确认主力中场停赛一轮。",
+          "url": "https://club.example/notice",
+          "publishedAt": "2026-12-12T12:00:00+08:00",
+          "review": { "status": "confirmed", "by": "示例复核员", "at": "2026-12-12T12:10:00+08:00" }
+        }
       ],
-      "reason": "官方首发名单是今天的、盘口尚未移动（未被定价），与状态证据同向；反面证据：主队前锋小伤但确认首发——主胜概率被低估约 15pp，证据指向结果（谁赢），走胜平负盘" },
-    { "matchNumStr": "周六010", "pool": "had", "pick": "h", "dev": 11,
-      "evidence": ["[媒体] 2026-12-04 TA：客队主力后腰累积黄牌停赛，客队一周双赛 https://example.com/ta-report"],
-      "reason": "对手中场屏障缺阵叠加赛程疲劳，主胜概率上修；未检索到主队方面的不利信息" },
-    { "matchNumStr": "周六020", "pool": "hhad", "pick": "a", "dev": 12,
-      "evidence": [
-        "[官方] 2026-12-05 俱乐部公告：主队双中卫一人停赛一人伤缺，本轮替补中卫组合首发 https://example.com/club-notice",
-        "[数据] 2026-12-06 近5场统计：主队场均失 2.6 球，让球盘 1 胜 4 负 https://example.com/stats"
-      ],
-      "reason": "防线核心全缺+持续崩盘指向净胜球扩大（穿盘）而非单纯获胜——边际证据故走让球盘的净胜球方向；该方向 dev 封顶 12pp" },
-    { "matchNumStr": "周六011", "pool": "hhad", "pick": "a", "dev": 14,
-      "evidence": ["[官方] 2026-12-06 主队官网公告：核心前锋与主力后腰本轮同时停赛 https://example.com/home-suspension"],
-      "reason": "主队是让球方（让球 -1），今天的官方停赛公告指向「主队赢不了」而非「客队一定赢」——结果证据走不败方向（让球(-1)负＝客队不败）；公告后盘口尚未移动，故给到 14pp（不败方向封顶 16pp，超 12pp 须过盘口走势门槛）" },
-    { "matchNumStr": "周六015", "pool": "had", "pick": "h", "dev": 13,
-      "evidence": [
-        "[官方] 2026-12-06 客队官网伤停公告：主力门将与队长中卫本轮同时缺阵 https://example.com/away-injury",
-        "[媒体] 2026-12-06 当地媒体：客队三天后有保级关键战，主帅确认本场大面积轮换 https://example.com/away-rotation"
-      ],
-      "reason": "正路通道示例：主队是公允 ≥60% 的热门，证据来自对称筛查里单独查弱队一方——对手关键位置缺阵+确认轮换，两条同向且是今天的、盘口未动；反面：已查主队本周无欧战、无核心缺阵（未命中正路否决清单）。结果证据走胜平负热门胜，脚本按正路通道（单腿线 +4%）评估" },
-    { "matchNumStr": "周六018", "pool": "hhad", "pick": "a", "dev": 13, "tactical": true,
-      "evidence": [
-        "[媒体] 2026-12-06 队报：主队新帅坚持高位压迫，近 3 场两次被反击打身后失球 https://example.com/tactical-report",
-        "[数据] 2026-12-06 近5场统计：客队场均反击 xG 1.8 高于实际进球，xG 异常未兑现 https://example.com/stats"
-      ],
-      "reason": "战术克制印证项示例：主队高位压迫 vs 客队快速反击的克制对有带链接的近期报道与 xG 异常佐证，与其他维度同向才计入锚点——单独的战术克制不构成 evidence 主项、不单独计 dev；让球(-1)负＝客队不败，13pp 超 12pp 的部分须过盘口走势门槛" },
-    { "matchNumStr": "周六022", "pool": "had", "pick": "h", "claim": "medium",
-      "evidence": ["[媒体] 2026-12-04 队报：主队新帅上任后改打三中卫 https://example.com/lequipe"],
-      "reason": "旧 claim 格式兼容示例：medium 按固定阶梯映射为 dev=+12pp，建议迁移到 dev 字段" }
+      "reference": {
+        "modelId": "example-goals-v1",
+        "usesTargetOdds": false,
+        "matchId": 123456,
+        "pool": "hhad",
+        "pick": "a",
+        "goalLine": -1,
+        "url": "https://model.example/forecast/123456",
+        "observedAt": "2026-12-12T12:15:00+08:00",
+        "review": { "status": "confirmed", "by": "示例模型复核员", "at": "2026-12-12T12:20:00+08:00" },
+        "probability": 0.62,
+        "lowerBound": 0.57,
+        "calibration": {
+          "method": "rolling-oos",
+          "sampleSize": 240,
+          "evaluatedThrough": "2026-12-10T23:00:00+08:00",
+          "brier": 0.18,
+          "benchmarkBrier": 0.19,
+          "url": "https://model.example/evaluations/v1"
+        }
+      }
+    }
   ]
 }

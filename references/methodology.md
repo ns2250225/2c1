@@ -1,5 +1,7 @@
 # 方法论背景、回测依据与脚本参数手册
 
+以下抽水与命中率数据是过往研究，不能证成正 EV。当前 v1.14.0 的证据、价值和压力情景以 [输入契约](input-contract.md) 为准；历史 `λ × dev` 不再用于正式价值和注金。
+
 > 本文件为按需参考文档：日常推荐分析遵循 `SKILL.md` 即可，仅当需要向用户解释规则来由、排查参数或兼容旧格式时读取。
 
 ---
@@ -62,8 +64,8 @@
 ```
 
 - `value.matchInfoList[]` 按 `businessDate`（业务日）分组，`subMatchList[]` 为当日可售场次。
-- `hf/df/af` 是**固定奖金涨跌箭头**（1 升 / −1 降 / 0 不变），**不是单关标记**；单关标志在 `poolList[]` 的 `single`，串关门槛在 `poolList[]` 的 `bettingAllup`（投注端标志，脚本写入 `single`/`bettingAllup`/`selling`）。**不要用 `poolList[].allUp` 当串关门槛**——它是渠道位标志，实测跨 2 个业务日 29 场恒为 0（同期 `bettingAllup` 恒为 1），用它当门槛会把全场误标「不可串」、无损剪枝后 0 场直接弃盘（v1.13.1 修复）；顶层 `subMatchList[].bettingAllUp` 同样恒为 0，也不可用。字段缺失记 null，门槛只拦显式 false（与 `selling` 同口径）。
-- 赔率变动历史写入数据文件的 `history`，是判断"证据是否已被定价"的客观依据。
+- `hf/df/af` 是固定奖金涨跌标记而非单关标志。`poolList[].single` 是单关标记，串关查 `poolList[].bettingAllup`，不能替换成 `poolList[].allUp` 或顶层 `bettingAllUp`。正式推荐要求明确可售且可串、截点新鲜、未达停售或开赛，并用官方 API 二次复核。
+- `history` 用来观察首次公开之后的价格变化，不证明新闻因果或是否已定价；只对比截点前、同玩法同让球线历史。
 
 ---
 
@@ -73,13 +75,13 @@
 scripts/sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history] [--show-skipped]
     [--devig shin|proportional] [--shrink 0.7] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16]
     [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-ev 0.08] [--fav-min-ev 0.04] [--fav-min-fair 0.6]
-    抓取业务日可售赛事总览 + 无损结构/数学剪枝 + 逐场赔率变动历史（盘口走势表），写 sporttery-matches-<date>.json
+    抓取业务日可售赛事、结构剪枝和历史盘口，写不可覆盖的报价快照
 
 scripts/sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N
     [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional]
     [--dev-cap 20] [--dev-rel-cap 0.5] [--hhad-cap 12] [--nolose-cap 16] [--min-fair 0.18] [--dev-ladder 8,12,16]
     [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE]
-    [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]
+    [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off]
     [--receipt FILE] [--lessons-dir DIR]
     先校验教训读取回执（没读过 / 超 4 小时 / 教训有变动 → 报错退出），再评估候选 + 生成跨联赛 2串1 组合，
     输出「教训对照」（按合格候选特征匹配有效教训），自动累积写预测快照 sporttery-predictions-<businessDate>.json
@@ -97,7 +99,7 @@ scripts/sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FI
 
 ### 关键参数说明
 
-- `--shrink`：采信系数 λ（默认 0.7；1 = 关闭收缩；调低更保守）。
+- `--shrink`：方向信号系数 λ（默认 0.7），不参与正式 EV 或注金。
 - `--devig`：去水方法（默认 `shin`，可选 `proportional`）。
 - `--dev-cap`：偏离硬上限（默认 20pp）。
 - `--dev-rel-cap`：相对偏离上限（默认 0.5，即 `dev ≤ 公允概率 × 50%`）。
@@ -106,8 +108,7 @@ scripts/sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FI
 - `--nolose-cap`：让球 ±1 盘不败方向 dev 上限（默认 16pp；设为 12 即与净胜球方向同封顶）。
 - `--dev-ladder`：旧 `claim` 档位固定偏离映射表（`weak,medium,strong`，默认 `8,12,16`，仅兼容用）。
 - `--fav-min-ev` / `--fav-min-fair` / `--fav-stake-cap`：正路通道单腿 EV 线（默认 0.04，设 0.08 关闭）、热门公允下限（默认 0.6）、含正路腿串关仓位上限（默认 1%）。
-- `--anti-fav-gate`：逆正路硬门槛开关（默认 `on`；`off` 退回仅警告）。
-- `--open-grace-days`：证据时效宽限天数（默认 1；0 = 早于开盘日即视为已定价）。
+- `--anti-fav-gate`：保留旧入口；`off` 只用于诊断，不推荐。`--open-grace-days` 已移除。
 - `--min-hit`：串关命中率下限（默认 0.18）。
 - `--max-show` / `--max-total`：组合展示条数上限（默认 8）/ 总投入上限（元，按串关凯利贪心保留）。
 - `--show-gap`：输出方向缺口表（仅事后诊断，严禁据此填 dev 或选方向）。

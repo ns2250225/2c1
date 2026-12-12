@@ -15,7 +15,7 @@
 //   node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08]
 //       [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16]
 //       [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save]
-//       [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]
+//       [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off]
 //       [--receipt FILE] [--lessons-dir DIR]
 //   node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]
 //   node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE [--matches FILE ...]
@@ -25,6 +25,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  SNAPSHOT_TTL_MS, STRESS_RHO, beijingTimestamp, evidenceFact, independentEstimate,
+  selectionScreen, stressJoint, timestamp, validDate,
+} from "./analysis_guards.mjs";
 
 const API_BASE = "https://webapi.sporttery.cn/gateway/uniform/football";
 const API_URL = `${API_BASE}/getMatchCalculatorV1.qry?channel=c`;
@@ -109,6 +113,16 @@ function stakeOf(pctValue, bankroll) {
   return roundDownEven((pctValue / 100) * bankroll);
 }
 
+function saveJsonAtomically(file, value) {
+  const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(value, null, 2), { flag: "wx" });
+    fs.renameSync(temporary, file);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
 // 带超时与重试的官方接口请求；失败抛出含原始原因的错误（供降级报告引用）
 async function getJson(url, what, { retries = 2, timeoutMs = 15000 } = {}) {
   let lastErr;
@@ -182,7 +196,7 @@ function poolFair(pl, method) {
 }
 
 // 赔率变动历史 → 各时点公允概率序列（让球盘只取与当前让球线一致的记录）
-function historySeries(m, poolKey, method) {
+function historySeries(m, poolKey, method, cutoffMs) {
   const pl = m?.[poolKey];
   const list = m?.history?.[poolKey];
   const now = poolFair(pl, method);
@@ -191,20 +205,16 @@ function historySeries(m, poolKey, method) {
     .filter(
       (e) => poolKey === "had" || (e.goalLine ?? null) === (pl.goalLine ?? null)
     )
-    .map((e) => ({ t: e.t, p: poolFair(e, method) }))
-    .filter((e) => e.t && e.p);
+    .map((e) => ({ t: e.t, ms: beijingTimestamp(e.t), p: poolFair(e, method) }))
+    .filter((e) => e.ms <= cutoffMs && e.p)
+    .sort((left, right) => left.ms - right.ms);
   if (!series.length) return null;
   return { now, series, open: series[0], last: series.at(-1) };
 }
 
-// 盘口走势 vs 证据日期：客观判断证据是否已被定价（替代"模型自报日期 vs 抓取日"的弱校验）
-//   priced-at-open：证据日期比开盘日早超过 graceDays 天 → 初盘已含该信息
-//                   （宽限期内的证据——默认开盘前一天——不算已定价：新闻很少是当天的，
-//                     改为对照开盘以来的盘口走势判断 with / against / flat）
-//   with / against：证据日期之后盘口朝该方向 / 反方向移动 ≥1.5pp
-//   flat          ：证据日期之后盘口未动
-function marketMove(m, poolKey, pick, evDate, method, graceDays = 0) {
-  const hs = historySeries(m, poolKey, method);
+// 逐条证据以首次公开前的最后报价为基准，变动只是观察，不证明信息是否已定价。
+function marketMove(m, poolKey, pick, fact, method, cutoffMs) {
+  const hs = historySeries(m, poolKey, method, cutoffMs);
   if (!hs) return null;
   const pNow = hs.now[pick];
   const out = {
@@ -214,16 +224,20 @@ function marketMove(m, poolKey, pick, evDate, method, graceDays = 0) {
     changes: hs.series.length - 1,
     driftOpenPp: (pNow - hs.open.p[pick]) * 100,
     driftSinceEvPp: null,
-    evidenceDate: evDate ?? null,
+    factId: fact.factId,
+    publishedAt: fact.publishedAt,
   };
-  if (!evDate) return out;
-  if (hs.open.t.slice(0, 10) > addDays(evDate, graceDays)) {
+  if (fact.publishedMs === null || DIRS.some((dir) => Math.abs(hs.last.p[dir] - hs.now[dir]) > 1e-8)) {
+    out.tag = "unknown";
+    return out;
+  }
+  if (fact.publishedMs <= hs.open.ms) {
     out.tag = "priced-at-open";
     return out;
   }
-  const before = hs.series.filter((e) => e.t.slice(0, 10) < evDate);
-  const base = before.length ? before.at(-1) : hs.open;
+  const base = hs.series.filter((entry) => entry.ms < fact.publishedMs).at(-1);
   const drift = pNow - base.p[pick];
+  out.baselineAt = base.t;
   out.driftSinceEvPp = drift * 100;
   out.tag = drift >= MOVE_PP ? "with" : drift <= -MOVE_PP ? "against" : "flat";
   return out;
@@ -267,6 +281,7 @@ const MOVE_LABEL = {
   with: "顺势(盘口已朝该方向动)",
   against: "逆势(盘口反向动)",
   flat: "盘口未动",
+  unknown: "时间顺序或历史报价不明",
 };
 
 // ---------------- 偏离判定常量 ----------------
@@ -335,9 +350,6 @@ function normEvidence(e) {
     .filter(Boolean);
 }
 
-const evKey = (texts) =>
-  JSON.stringify([...(texts ?? [])].map((t) => String(t).trim()).sort());
-
 // ---------------- fetch ----------------
 
 function parseHistoryList(list) {
@@ -362,16 +374,10 @@ async function fetchHistory(matchId) {
   return { had: parseHistoryList(h.hadList), hhad: parseHistoryList(h.hhadList) };
 }
 
-// 无损数学/结构剪枝：仅判断是否至少存在一个在结构上限内可过 EV 与凯利下限的合法方向。
-// 绝不返回具体方向或所需 dev 缺口（防止凑线），与 calc 规则 100% 同源，命中率零损失。
+// 结构筛查只排除规则内不可能推荐的场次，不按人工 dev 上限猜测可达价值。
 function screenMatchFeasibility(m, opts) {
   const {
     devigMethod = "shin",
-    shrink = 0.7,
-    devCap = 0.2,
-    devRelCap = 0.5,
-    hhadCap = 0.12,
-    noLoseCap = 0.16,
     minFair = 0.18,
     minEv = 0.08,
     favMinEv = 0.04,
@@ -381,8 +387,9 @@ function screenMatchFeasibility(m, opts) {
   const deepLine = m.hhad?.goalLine;
   if (deepLine != null && Math.abs(deepLine) >= 3)
     return { skip: true, skipReason: `深盘(让球${deepLine})` };
-  const kickoffMs = Date.parse(`${m.matchDate}T${m.matchTime || "00:00"}+08:00`);
-  if (Number.isFinite(kickoffMs) && nowMs >= kickoffMs)
+  const kickoffMs = beijingTimestamp(`${m.matchDate} ${m.matchTime}`);
+  if (!Number.isFinite(kickoffMs)) return { skip: true, skipReason: "开赛时间未知" };
+  if (nowMs >= kickoffMs)
     return { skip: true, skipReason: "已开赛" };
 
   const laneOpen = favMinEv < minEv - 1e-12;
@@ -393,29 +400,18 @@ function screenMatchFeasibility(m, opts) {
 
   for (const poolKey of ["had", "hhad"]) {
     const pl = m[poolKey];
-    if (!pl || pl.selling === false || pl.bettingAllup === false) continue;
+    if (pl?.selling !== true || pl.bettingAllup !== true ||
+        (pl.closesAt != null && !(nowMs < beijingTimestamp(pl.closesAt))) ||
+        (poolKey === "hhad" && !Number.isInteger(pl.goalLine))) continue;
     const fair = poolFair(pl, devigMethod);
     if (!fair) continue;
     hasSellablePool = true;
     for (const dir of DIRS) {
-      const o = num(pl[dir]);
-      if (!o || o <= 1) continue;
-      const pMkt = fair[dir];
-      if (pMkt < minFair - 1e-9) continue;
-      const kind = hhadKind(poolKey, pl.goalLine, dir);
-      const capDev = Math.min(
-        devCap,
-        poolKey !== "hhad" ? Infinity : kind === "nolose" ? noLoseCap : hhadCap,
-        devRelCap * pMkt,
-        Math.max(0, 1 - 1e-6 - pMkt)
-      );
-      if (capDev <= 0) continue;
-      const pUsedMax = pMkt + shrink * capDev;
-      const evMax = pUsedMax * o - 1;
-      const kellyMax = (o * pUsedMax - 1) / (o - 1);
+      const odds = pl[dir];
+      const market = fair[dir];
       const lane = laneOf(fav, favMinFair, poolKey, pl.goalLine, dir);
       const evLine = lane === "fav" ? favEvLine : minEv;
-      if (evMax > evLine + 1e-9 && tierOf(kellyMax).pct > 0) {
+      if (market >= minFair - 1e-9 && odds - 1 > evLine) {
         feasible = true;
         break;
       }
@@ -430,7 +426,7 @@ function screenMatchFeasibility(m, opts) {
 
 async function fetchMatches() {
   const date = arg("--date", beijingDate());
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) die("--date 需要 YYYY-MM-DD 格式");
+  if (!validDate(date)) die("--date 需要有效的 YYYY-MM-DD 日期");
   const devigMethod = String(arg("--devig", "shin")).toLowerCase();
   if (!["shin", "proportional"].includes(devigMethod))
     die("--devig 只支持 shin 或 proportional");
@@ -470,6 +466,8 @@ async function fetchMatches() {
     favMinFair,
   };
   const value = await getJson(API_URL, "竞彩网赛事 API ");
+  const quoteObservedAt = new Date().toISOString();
+  const quoteMs = timestamp(quoteObservedAt);
   const days = value?.matchInfoList ?? [];
 
   const day = days.find((d) => d.businessDate === date);
@@ -494,7 +492,7 @@ async function fetchMatches() {
       // （投注端标志）。poolList[].allUp 是渠道位标志，实测跨 2 个业务日 29 场恒为 0、
       // 同期 bettingAllup 恒为 1（v1.13.1 修复前用它当门槛 → 全场误标「不可串」，
       // 无损剪枝后 0 场直接弃盘）；顶层 subMatchList[].bettingAllUp 同样恒为 0，均不可用。
-      // 字段缺失/空串记 null 不当作不可串（与 selling 同口径，门槛只拦显式 false）。
+      // 字段缺失/空串记 null，正式推荐要求明确可串、在售。
       const pool = (src, code) => {
         if (!src) return null;
         const pm = meta.get(code);
@@ -510,6 +508,8 @@ async function fetchMatches() {
               : Number(pm.bettingAllup) === 1
             : null,
           selling: pm ? pm.poolStatus === "Selling" : null,
+          closesAt: pm?.poolCloseDate || pm?.poolCloseTime
+            ? `${pm.poolCloseDate ?? ""} ${pm.poolCloseTime ?? ""}` : null,
           trendH: trend(src.hf),
           trendD: trend(src.df),
           trendA: trend(src.af),
@@ -524,6 +524,7 @@ async function fetchMatches() {
       const hasPrice = (o) => o && [o.h, o.d, o.a].some((x) => x != null);
       const item = {
         matchId: m.matchId ?? null,
+        leagueId: m.leagueId ?? null,
         matchNumStr: m.matchNumStr,
         matchDate: m.matchDate,
         matchTime: (m.matchTime ?? "").slice(0, 5),
@@ -537,7 +538,7 @@ async function fetchMatches() {
         hhad: hasPrice(hhad) ? hhad : null,
         history: null,
       };
-      item.screen = screenMatchFeasibility(item, screenOpts);
+      item.screen = screenMatchFeasibility(item, { ...screenOpts, nowMs: quoteMs });
       return item;
     });
 
@@ -556,6 +557,7 @@ async function fetchMatches() {
 
   const out = {
     fetchedAt: nowBeijing(),
+    quoteObservedAt,
     businessDate: day.businessDate,
     source: API_URL,
     matches,
@@ -563,11 +565,12 @@ async function fetchMatches() {
 
   const outFile =
     arg("--out") ?? `./sporttery-matches-${day.businessDate}.json`;
-  fs.writeFileSync(outFile, JSON.stringify(out, null, 2), "utf8");
+  if (fs.existsSync(outFile)) die(`快照已存在：${outFile}，请用 --out 指定新的文件，不覆盖赛前记录`);
+  fs.writeFileSync(outFile, JSON.stringify(out, null, 2), { encoding: "utf8", flag: "wx" });
 
   const activeMatches = matches.filter((m) => !m.screen?.skip);
   const skippedMatches = matches.filter((m) => m.screen?.skip);
-  const activeLeagues = [...new Set(activeMatches.map((m) => m.league).filter(Boolean))];
+  const activeLeagues = [...new Set(activeMatches.map((m) => m.leagueId ?? m.league).filter(Boolean))];
 
   console.log(`抓取时间：${out.fetchedAt}（北京时间）`);
   console.log(
@@ -663,7 +666,7 @@ async function fetchMatches() {
         ["had", "胜平负"],
         ["hhad", "让球"],
       ]) {
-        const hs = historySeries(m, key, devigMethod);
+        const hs = historySeries(m, key, devigMethod, quoteMs);
         if (!hs) continue;
         const deltas = DIRS.map((k) => (hs.now[k] - hs.open.p[k]) * 100);
         if (deltas.some((x) => Math.abs(x) >= 2)) bigMove = true;
@@ -680,7 +683,7 @@ async function fetchMatches() {
   }
   if (historyFail)
     console.log(
-      `\n⚠ ${historyFail} 场赔率历史抓取失败：这些场次 calc 时无法做盘口走势核对，将回退到证据日期校验。`
+      `\n⚠ ${historyFail} 场赔率历史抓取失败：这些场次仅可观察，不出推荐。`
     );
 
   const lessons = loadLessons();
@@ -928,7 +931,29 @@ function loadJson(path, what) {
   }
 }
 
-function runCalc() {
+async function recheckMarket(data, quoteMs, evaluated) {
+  const value = await getJson(API_URL, "推荐前实时赛单", { retries: 1, timeoutMs: 5000 });
+  const checkedMs = Date.now();
+  const day = value?.matchInfoList?.find((item) => item.businessDate === data.businessDate);
+  const matches = new Map((day?.subMatchList ?? []).map((match) => [String(match.matchId), match]));
+  const at = new Date(checkedMs).toISOString();
+  return evaluated.map((leg) => {
+    const match = matches.get(String(leg.match.matchId));
+    const meta = match?.poolList?.find((pool) => pool.poolCode === leg.pool.toUpperCase());
+    const current = match?.[leg.pool];
+    const kickoffMs = beijingTimestamp(`${match?.matchDate} ${match?.matchTime}`);
+    const closesMs = meta?.poolCloseDate || meta?.poolCloseTime
+      ? beijingTimestamp(`${meta.poolCloseDate ?? ""} ${meta.poolCloseTime ?? ""}`) : kickoffMs;
+    const selling = match?.matchStatus === "Selling" && meta?.poolStatus === "Selling" && Number(meta.bettingAllup) === 1;
+    const sameQuote = current && DIRS.every((dir) => num(current[dir]) === leg.match[leg.pool][dir]) &&
+      (leg.pool !== "hhad" || num(current.goalLine) === leg.goalLine);
+    const valid = selling && sameQuote && kickoffMs === timestamp(leg.rec.kickoffAt) &&
+      checkedMs < kickoffMs && checkedMs < closesMs && checkedMs - quoteMs < SNAPSHOT_TTL_MS;
+    return { leg, at, valid };
+  });
+}
+
+async function runCalc() {
   const dataPath = arg("--data");
   const picksPath = arg("--picks");
   if (!dataPath || !picksPath)
@@ -952,7 +977,7 @@ function runCalc() {
   const legs = Number(arg("--legs", input.legs ?? 2));
   if (![2, 3].includes(legs)) die("--legs 只支持 2 或 3");
   const minEv = Number(arg("--min-ev", 0.08));
-  // 收缩与硬上限：判断 p 只采信 λ 倍偏离，EV/凯利/仓位一律用采信概率计算
+  if (!Number.isFinite(minEv) || minEv <= 0 || minEv >= 1) die("--min-ev 必须在 0~1 之间");
   const shrink = Number(arg("--shrink", input.shrink ?? 0.7));
   if (!Number.isFinite(shrink) || shrink < 0 || shrink > 1)
     die("--shrink 必须在 0~1 之间（1 = 关闭收缩）");
@@ -1031,17 +1056,18 @@ function runCalc() {
   ).toLowerCase();
   if (!["on", "off"].includes(antiFavGateRaw)) die("--anti-fav-gate 只支持 on 或 off");
   const antiFavGate = antiFavGateRaw === "on";
-  // 证据时效宽限：证据日期比开盘日早不超过该天数时不算"初盘已定价"，改按开盘以来的盘口走势核对。
-  // 新闻很少是当天的——开盘前一天的伤停/名单消息，初盘未必来得及完全反映
-  const openGraceDays = Number(arg("--open-grace-days", input.openGraceDays ?? 1));
-  if (!Number.isInteger(openGraceDays) || openGraceDays < 0)
-    die("--open-grace-days 必须为非负整数（0 = 证据早于开盘日即视为已定价）");
-  const pricedAtOpenMsg = (evDate, openAt) =>
-    `最新证据日期 ${evDate} 比开盘时间 ${openAt.slice(0, 16)} 早${openGraceDays > 0 ? `超过 ${openGraceDays} 天` : ""}，初盘已包含该信息`;
-
-  const today = beijingDate();
-  const fetchDate =
-    typeof data.fetchedAt === "string" ? data.fetchedAt.slice(0, 10) : null;
+  if (!validDate(data.businessDate) || !Array.isArray(data.matches)) die("赛事数据缺少有效业务日或赛单");
+  if (hasFlag("--open-grace-days")) die("--open-grace-days 已移除；盘口核对按带时区的首次发布时间");
+  const nowMs = Date.now();
+  const quoteMs = timestamp(data.quoteObservedAt);
+  const diagnosticCutoff = Number.isFinite(quoteMs) ? quoteMs : beijingTimestamp(data.fetchedAt);
+  const snapshotFresh = data.source === API_URL && quoteMs <= nowMs && nowMs - quoteMs < SNAPSHOT_TTL_MS;
+  const noSave = hasFlag("--no-save");
+  const diagnosticOnly = noSave || showGap || !antiFavGate || input.exampleOnly === true ||
+    minEv < 0.08 || favMinEv < 0.04 || favMinFair < 0.6 || favStakeCap > 1 ||
+    minHit < 0.18 || minFair < 0.18 || devCapPp > 20 || devRelCap > 0.5 || hhadCapPp > 12 || noLoseCapPp > 16;
+  const screening = selectionScreen(input.screening, data.matches);
+  const screeningByNum = new Map(screening.map((entry) => [entry.matchNumStr, entry]));
   const byNum = new Map((data.matches ?? []).map((m) => [m.matchNumStr, m]));
   const picks = (Array.isArray(input.picks) ? input.picks : []).filter(
     (p) => p && typeof p === "object"
@@ -1059,29 +1085,20 @@ function runCalc() {
       console.log(`⚠ 已有预测快照 ${predOut} 不是合法 JSON，本次不做跨运行比对`);
     }
   }
-  const prevByMatch = new Map();
-  for (const c of prev?.candidates ?? [])
-    if (!c.dropped && c.matchNumStr) prevByMatch.set(c.matchNumStr, c);
-
-  // 被拒收过的证据：同一场、同一来源链接首次提交时写的日期（按运行累积进快照）。
-  // 拒收后把同一链接的日期改晚再提交 = 改写证据日期重提（2026-12-08 教训里靠文字约束的一条，改由脚本拦）
-  const evUrlKey = (u) => String(u).replace(/#.*$/, "").replace(/\/+$/, "");
-  const rejectedEvDates = {};
-  const noteRejectedEv = (matchNum, evidence) => {
-    if (!matchNum) return;
-    for (const i of normEvidence(evidence)) {
-      if (!i.url || !i.date) continue;
-      const byUrl = (rejectedEvDates[matchNum] ??= {});
-      const k = evUrlKey(i.url);
-      if (!byUrl[k] || i.date < byUrl[k]) byUrl[k] = i.date;
+  const ledgerPath = `./sporttery-dev-ledger-${data.businessDate}.json`;
+  if ([ledgerPath, dataPath, picksPath].some((file) => path.resolve(file) === path.resolve(predOut)))
+    die("--pred-out 不得覆盖证据账本、赛单或候选输入");
+  if (!noSave) {
+    const lock = `${ledgerPath}.lock`;
+    try {
+      fs.closeSync(fs.openSync(lock, "wx"));
+    } catch (error) {
+      die(`证据账本无法加锁：${error.message}`);
     }
-  };
-  if (prev?.rejectedEvidenceDates && typeof prev.rejectedEvidenceDates === "object")
-    for (const [n, byUrl] of Object.entries(prev.rejectedEvidenceDates))
-      for (const [u, d] of Object.entries(byUrl ?? {}))
-        noteRejectedEv(n, [{ src: "媒体", date: d, url: u }]);
-  for (const c of prev?.candidates ?? [])
-    if (c.status !== "合格") noteRejectedEv(c.matchNumStr, c.evidence);
+    process.once("exit", () => fs.rmSync(lock, { force: true }));
+  }
+  const ledger = fs.existsSync(ledgerPath) ? loadJson(ledgerPath, "证据账本") : {};
+  if (!ledger || typeof ledger !== "object" || Array.isArray(ledger)) die("证据账本格式无效");
 
   // 候选池结构：让球盘过度集中 = "追逐高赔缺口"的结构性偏差（2026-12-07 复盘教训）
   const poolSub = { had: 0, hhad: 0, hhadNoLose: 0 };
@@ -1124,17 +1141,21 @@ function runCalc() {
     // 每条候选都进快照（含结构性拒收），防止复盘只看到"幸存者"
     const rec = {
       matchNumStr: p.matchNumStr ?? null,
+      matchId: m?.matchId ?? null,
+      quoteObservedAt: data.quoteObservedAt ?? null,
       pool: p.pool ?? null,
       pick: p.pick ?? null,
       tactical: p.tactical === true, // 可选标记：候选引用了战术克制印证（仅 true 生效）
       status: "弃盘",
+      valueState: "unverified",
       structural: true,
     };
-    const reject = (reason) => {
+    const reject = (reason, state = "rejected") => {
       rec.rejectReason = reason;
-      rejected.push({ raw: p, match: m, reason });
+      rec.status = state === "unverified" ? "观察" : "弃盘";
+      rec.valueState = state;
+      rejected.push({ raw: p, match: m, rec, reason });
       records.push(rec);
-      if (m) noteRejectedEv(p.matchNumStr, p.evidence);
     };
     if (!m) {
       reject("编号在赛事数据中不存在");
@@ -1154,8 +1175,13 @@ function runCalc() {
       continue;
     }
     // 已开赛的场次无法出票
-    const kickoffMs = Date.parse(`${m.matchDate}T${m.matchTime || "00:00"}+08:00`);
-    if (Number.isFinite(kickoffMs) && Date.now() >= kickoffMs) {
+    const kickoffMs = beijingTimestamp(`${m.matchDate} ${m.matchTime}`);
+    if (!Number.isFinite(kickoffMs)) {
+      reject("开赛时间无效，无法确认可售", "unverified");
+      continue;
+    }
+    rec.kickoffAt = new Date(kickoffMs).toISOString();
+    if (nowMs >= kickoffMs) {
       reject(`已开赛（北京时间 ${m.matchDate} ${m.matchTime}），弃盘`);
       continue;
     }
@@ -1214,6 +1240,15 @@ function runCalc() {
     }
     if (pool.bettingAllup === false) {
       reject("该玩法不开售串关（过关），无法进入 2串1，弃盘");
+      continue;
+    }
+    if (p.pool === "hhad" && !Number.isInteger(pool.goalLine)) {
+      reject("让球线缺失或无效，无法确认该玩法", "unverified");
+      continue;
+    }
+    const closesMs = pool.closesAt == null ? kickoffMs : beijingTimestamp(pool.closesAt);
+    if (nowMs >= closesMs) {
+      reject("该玩法已过官方停售时间，弃盘");
       continue;
     }
     // 去水公允概率（默认 Shin）；三个方向价格不全时无法去水
@@ -1288,53 +1323,27 @@ function runCalc() {
       continue;
     }
     if (format !== "legacy") prob = pMkt + dev;
-    const pUsed = pMkt + shrink * dev;
+    const signalProbability = pMkt + shrink * dev;
     const evClaimed = prob * odds - 1;
-    const ev = pUsed * odds - 1;
-    const kelly = (odds * pUsed - 1) / (odds - 1);
-    const tier = tierOf(kelly);
+    const signalEv = signalProbability * odds - 1;
     const reason = String(p.reason).trim();
     const evidence = evItems.map((i) => i.text);
     Object.assign(rec, {
       structural: false,
       pClaimed: prob,
-      pUsed,
+      pUsed: null,
+      signalProbability,
+      signalEv,
       dev,
       evClaimed,
-      ev,
-      kelly,
-      tierLabel: tier.label,
       format,
       claim,
       evidence,
       devWarn: null,
       marketMove: null,
     });
-    // 证据红线：dev>0 必须有可核验的证据（类型前缀 + 日期 + 来源链接）
-    const validEv = evItems.filter(
-      (i) => i.src && i.date && i.url && i.date <= today
-    );
-    if (dev > 1e-9 && !validEv.length) {
-      reject(
-        `dev=+${(dev * 100).toFixed(1)}pp 但没有可核验的 evidence：每条需写成「[官方]/[媒体]/[数据] YYYY-MM-DD 一句话事实 https://来源链接」（日期不得晚于今天）。盘口/赔率结构本身不是证据；检索不到实质信息就不要提交该场`
-      );
-      continue;
-    }
-    // 拒收后改写证据日期重提：同一场、同一来源链接此前随被拒收的候选提交过，这次日期变晚了
-    const redated = evItems
-      .map((i) => ({
-        i,
-        first: i.url ? rejectedEvDates[p.matchNumStr]?.[evUrlKey(i.url)] : null,
-      }))
-      .find((x) => x.first && x.i.date && x.i.date > x.first);
-    if (redated) {
-      reject(
-        `证据日期被改写：来源链接 ${redated.i.url} 在本场此前被拒收的提交里写的日期是 ${redated.first}，本次改成了 ${redated.i.date}。同一篇报道的日期不会变晚——脚本拒收后不得改写证据日期重提；确有更新的消息，请换成那篇新报道自己的链接`
-      );
-      continue;
-    }
-    if (!(prob < 1)) {
-      reject(`判断概率 ${pct(prob, 1)} ≥ 100%，不成立，拒收`);
+    if (!(prob > 0 && prob < 1)) {
+      reject(`判断概率 ${pct(prob, 1)} 不在 (0, 100%)，拒收`);
       continue;
     }
     // 让球盘偏离封顶：让球线与水位已专门定价强弱差，公开强弱差情报通常已被线吸收
@@ -1357,7 +1366,7 @@ function runCalc() {
       continue;
     }
     // 长赔防护：低公允概率方向是实测最亏的区域，且绝对 pp 偏离在这里最容易"过线"
-    if (dev > 1e-9 && pMkt < minFair - 1e-9) {
+    if (pMkt < minFair - 1e-9) {
       reject(
         `长赔防护：该方向公允概率 ${pct(pMkt, 1)} 低于下限 ${pct(minFair, 0)}（--min-fair 可调），结构性弃盘——长赔方向等注回报最差，EV 铁线在这里最容易被小偏离"凑过"`
       );
@@ -1369,122 +1378,86 @@ function runCalc() {
       );
       continue;
     }
-    // 跨运行比对：证据不变而 dev 上调 = 为过线凑数，拒收；方向变更/证据变化后的上调仅标记
-    const prevRec = prevByMatch.get(p.matchNumStr);
-    rec.devBaseline = dev;
-    if (prevRec && Number.isFinite(prevRec.dev)) {
-      if (prevRec.pool === p.pool && prevRec.pick === p.pick) {
-        const sameEv = evKey(evidence) === evKey(prevRec.evidence);
-        const baseline = Number.isFinite(prevRec.devBaseline)
-          ? prevRec.devBaseline
-          : prevRec.dev;
-        if (sameEv) {
-          rec.devBaseline = Math.min(baseline, dev);
-          if (dev > baseline + 1e-9) {
-            rec.devBaseline = baseline;
-            reject(
-              `证据未变而 dev 较此前运行上调（${(baseline * 100).toFixed(1)}pp → ${(dev * 100).toFixed(1)}pp）= 为过线凑数，拒收。dev 应在看到 EV 结果之前由证据决定；确有新证据请补进 evidence 后再提交`
-            );
-            continue;
-          }
-        } else if (dev > prevRec.dev + 1e-9) {
-          rec.devRaised = { fromPp: prevRec.dev * 100, toPp: dev * 100 };
-          notes.push(
-            `⚠ ${m.matchNumStr}：dev 较上次运行上调 ${(prevRec.dev * 100).toFixed(1)}pp → ${(dev * 100).toFixed(1)}pp（证据有变化）。请确认新增证据是实质信息，而不是为过线补的`
-          );
-        }
-      } else {
-        rec.directionChanged = { from: `${prevRec.pool} ${prevRec.pick}` };
-        notes.push(
-          `⚠ ${m.matchNumStr}：方向较上次运行改变（${prevRec.pool} ${prevRec.pick} → ${p.pool} ${p.pick}）。方向必须由证据决定，不能因上一个方向没过线而更换`
-        );
-      }
-    }
-    // 盘口走势核对：证据日期之后盘口动没动、朝哪边动（客观的"是否已被定价"参照）
-    const evDate = validEv.length
-      ? validEv.map((i) => i.date).sort().at(-1)
-      : null;
-    const mv = marketMove(m, p.pool, p.pick, evDate, devigMethod, openGraceDays);
+    const facts = (Array.isArray(p.evidence) ? p.evidence : []).map((item) =>
+      evidenceFact(item, m.matchId, Math.min(diagnosticCutoff, nowMs), kickoffMs));
+    const primary = facts.filter((fact) => fact?.role === "primary");
+    const moves = primary.map((fact) => marketMove(m, p.pool, p.pick, fact, devigMethod, diagnosticCutoff));
+    const pending = moves.findIndex((move) => move?.tag !== "flat");
+    const mv = moves[pending < 0 ? 0 : pending] ?? null;
     rec.marketMove = mv;
-    // 逆正路硬门槛：本方向在热门赢球时必输，而该热门公允 ≥ 下限（实测「热门不胜」仅 22%~36%）。
-    // 对强热门唱反调的证据多是名气大的球队的公开伤停，通常已被定价 → 必须能用赔率历史证明尚未定价
-    if (lane === "anti-fav" && antiFavGate && dev > 1e-9) {
-      let gate = null;
-      if (!mv?.tag) gate = "本场无赔率变动历史可核对（fetch 未抓到），无法确认证据未被定价";
-      else if (mv.tag === "priced-at-open")
-        gate = pricedAtOpenMsg(evDate, mv.openAt);
-      else if (mv.tag === "with")
-        gate = `证据日期 ${evDate} 之后盘口已朝该方向移动 ${signed(mv.driftSinceEvPp)}pp，证据已被定价`;
-      if (gate) {
-        reject(
-          `逆正路门槛：本场热门方（${fav.dir === "h" ? "主" : "客"}队）公允胜率 ${pct(fav.fair, 1)} ≥ ${pct(favMinFair, 0)}，该方向在热门赢球时必输，证据必须尚未被定价——${gate} → 拒收（下调 dev 不能通过：只有今天刚出、盘口还没反应的信息才能对强热门唱反调；--anti-fav-gate off 可退回仅警告）`
-        );
+    rec.marketMoves = moves;
+    rec.evidenceFacts = facts.filter(Boolean);
+    const blockers = [];
+    if (!primary.length || facts.includes(null)) {
+      blockers.push("主项证据缺失或核验字段/时间无效");
+      rec.signalProbability = null;
+      rec.signalEv = null;
+    }
+    if (pending >= 0) {
+      const summary = mv?.tag ? MOVE_LABEL[mv.tag] : "缺少截点前的盘口历史";
+      const drift = mv?.driftSinceEvPp;
+      rec.devWarn = `${primary[pending].factId}：${summary}${drift == null ? "" : ` ${signed(drift)}pp`}，待复核`;
+      blockers.push(rec.devWarn);
+      warnCount++;
+    }
+    if (primary.length && snapshotFresh && !diagnosticOnly) {
+      const ledgerKey = `match:${m.matchId}`;
+      const prior = ledger[ledgerKey];
+      const seen = prior?.facts ?? [];
+      const direction = `${p.pool}:${p.pick}:${rec.goalLine ?? ""}`;
+      const timeKey = (fact) => fact.publishedMs ?? timestamp(`${fact.publishedAt}T00:00:00+08:00`);
+      const matchesFact = (left, right) => left.factId === right.factId || left.urlKey === right.urlKey;
+      const redated = primary.some((fact) => seen.some((old) => matchesFact(fact, old) &&
+        (old.publishedMs === null ? timeKey(fact) >= timeKey(old) + 86_400_000 :
+          fact.publishedMs === null || timeKey(fact) > timeKey(old))));
+      const newestSeen = Math.max(-Infinity, ...seen.map(timeKey));
+      const newPrimary = primary.some((fact, index) => fact.publishedMs > newestSeen && moves[index]?.tag === "flat" &&
+        !seen.some((old) => matchesFact(fact, old)));
+      if (redated || (prior && !newPrimary && (dev > prior.dev + 1e-9 || direction !== prior.direction))) {
+        reject(redated ? "已登记事实不得改写为更晚公开" : "没有已核验的新主项事实，不能提高 dev 或改变方向");
         continue;
       }
+      const known = [...seen];
+      for (const { factId, urlKey, publishedAt, publishedMs } of primary) {
+        const fact = { factId, urlKey, publishedAt, publishedMs };
+        if (!known.some((old) => old.factId === factId && old.urlKey === urlKey && timeKey(old) <= timeKey(fact))) known.push(fact);
+      }
+      ledger[ledgerKey] = { direction, dev, facts: known };
     }
-    // 正路通道的 EV 线已放宽，盘口不能在退：证据之后热门方公允概率下降 = 市场不认可或另有反向信息
-    if (lane === "fav" && laneOpen && dev > 1e-9 && mv?.tag === "against") {
-      reject(
-        `正路通道：证据日期 ${evDate} 之后盘口反向移动 ${signed(mv.driftSinceEvPp)}pp（热门在退盘），市场不认可该证据或另有反向信息 → 通道拒收`
-      );
+    if (!snapshotFresh || !(quoteMs < kickoffMs)) blockers.push("缺少五分钟内的官方报价快照，请重新 fetch");
+    if (pool.selling !== true || pool.bettingAllup !== true || !Number.isFinite(closesMs) ||
+        (pool.updatedAt != null && !(beijingTimestamp(pool.updatedAt) <= quoteMs)))
+      blockers.push("可售/串关状态未知、停售信息或报价时间无效");
+    if (screeningByNum.get(p.matchNumStr)?.stage !== "deep-reviewed") blockers.push("缺少该场的深查记录");
+    if (format !== "dev") blockers.push("旧 claim/prob 仅供观察");
+    if (diagnosticOnly) blockers.push("诊断模式、示例或放宽参数不输出推荐或仓位");
+    const estimate = independentEstimate(p.reference, {
+      matchId: m.matchId, pool: p.pool, pick: p.pick, goalLine: rec.goalLine, cutoffMs: quoteMs, kickoffMs,
+    });
+    if (!estimate) blockers.push("缺少同方向、同截点、经样本外验证的独立概率");
+    if (blockers.length) {
+      reject(blockers.join("；"), "unverified");
       continue;
     }
-    // 不败方向超过让球盘基础封顶的部分：证据必须尚未被定价，且必须有赔率历史可核对
-    if (kind === "nolose" && dev > hhadCap + 1e-9) {
-      let gate = null;
-      if (!mv?.tag) gate = "本场无赔率变动历史可核对（fetch 未抓到），无法确认证据未被定价";
-      else if (mv.tag === "priced-at-open")
-        gate = pricedAtOpenMsg(evDate, mv.openAt);
-      else if (mv.tag === "with")
-        gate = `证据日期 ${evDate} 之后盘口已朝该方向移动 ${signed(mv.driftSinceEvPp)}pp，证据已被定价`;
-      if (gate) {
-        reject(
-          `不败方向 dev=+${(dev * 100).toFixed(1)}pp 超过 ${hhadCapPp}pp 的部分须过盘口走势门槛：${gate} → 拒收。把 dev 压到 ${hhadCapPp}pp 内可重新提交（2026-12-07 复盘教训：旧伤停新闻在不败方向给高偏离）`
-        );
-        continue;
-      }
-    }
-    let devWarn = null;
-    if (dev > 1e-9 && mv?.tag) {
-      if (mv.tag === "priced-at-open")
-        devWarn = `${pricedAtOpenMsg(evDate, mv.openAt)}，偏离大概率已被定价，请下调 dev 或放弃`;
-      else if (mv.tag === "with")
-        devWarn = `证据日期 ${evDate} 之后盘口已朝该方向移动 ${signed(mv.driftSinceEvPp)}pp：证据已（至少部分）被定价，dev 只应主张尚未兑现的部分`;
-      else if (mv.tag === "against")
-        devWarn = `逆势：证据日期 ${evDate} 之后盘口反向移动 ${signed(mv.driftSinceEvPp)}pp，市场不认可该证据或另有反向信息，请复核`;
-      else if (
-        mv.tag === "flat" &&
-        fetchDate &&
-        addDays(evDate, openGraceDays) < fetchDate &&
-        dev >= ladder.medium - 1e-9
-      )
-        devWarn = `证据（${evDate}）公开已 ${Math.round((Date.parse(fetchDate) - Date.parse(evDate)) / 86400000)} 天而盘口未动（${signed(mv.driftSinceEvPp)}pp）：市场已看到且未调整，+${(dev * 100).toFixed(1)}pp 的高偏离需要额外理由`;
-    } else if (!mv && format !== "legacy" && dev >= ladder.medium - 1e-9) {
-      // 无赔率历史时回退：高偏离需「[官方] 信源且日期不早于盘口抓取日」
-      const freshOfficial = evItems.some(
-        (i) =>
-          i.src === "official" &&
-          i.date &&
-          fetchDate &&
-          addDays(i.date, openGraceDays) >= fetchDate
-      );
-      if (!freshOfficial)
-        devWarn = `dev=+${(dev * 100).toFixed(1)}pp 无赔率历史可核对，且缺「[官方] 信源 + 日期不早于抓取日 ${fetchDate ?? "?"}${openGraceDays > 0 ? ` 前 ${openGraceDays} 天` : ""}」：无新鲜官方信源的高偏离通常已被市场定价，请复核`;
-    }
-    if (devWarn) warnCount++;
-    rec.devWarn = devWarn;
+
+    const pUsed = estimate.lowerBound;
+    const ev = pUsed * odds - 1;
+    const kelly = ev / (odds - 1);
+    const tier = tierOf(kelly);
+    Object.assign(rec, { pUsed, ev, kelly, tierLabel: tier.label, reference: estimate });
 
     if (ev <= evLine) {
       reject(
-        `采信p后 EV=${pct(ev)} 未过 +${+(evLine * 100).toFixed(2)}% ${lane === "fav" && laneOpen ? "正路通道线" : "铁线"}（主张EV=${pct(evClaimed)}，公允 ${pct(pMkt)}），弃盘。不要为过线上调 dev——证据不变而上调会被拒收`
+        `独立概率下界 EV=${pct(ev)} 未过 +${+(evLine * 100).toFixed(2)}% ${lane === "fav" && laneOpen ? "正路通道线" : "铁线"}，弃盘`, "no-edge"
       );
       continue;
     }
     if (tier.pct === 0) {
-      reject(`采信p后 凯利=${pct(kelly)} <5% → 「不玩」，弃盘`);
+      reject(`独立概率下界凯利=${pct(kelly)} <5% → 「不玩」，弃盘`, "no-edge");
       continue;
     }
     rec.status = "合格";
+    rec.valueState = "qualified";
     records.push(rec);
     evaluated.push({
       match: m,
@@ -1494,6 +1467,7 @@ function runCalc() {
       goalLine: rec.goalLine,
       desc,
       league: m.league,
+      leagueKey: m.leagueId ?? m.league,
       odds,
       prob,
       pUsed,
@@ -1507,13 +1481,34 @@ function runCalc() {
       reason,
       format,
       claim,
-      devWarn,
+      devWarn: rec.devWarn,
       mv,
       lane,
       kind,
       rec,
       evLine,
     });
+  }
+
+  if (evaluated.length) {
+    let checks;
+    try {
+      checks = await recheckMarket(data, quoteMs, evaluated);
+    } catch (error) {
+      checks = evaluated.map((leg) => ({ leg, at: null, valid: false, error: error.message }));
+    }
+    evaluated.length = 0;
+    for (const { leg, at, valid, error } of checks) {
+      leg.rec.saleRecheckedAt = at;
+      if (valid) {
+        evaluated.push(leg);
+        continue;
+      }
+      const reason = error ?? "实时复核不通过（价格或让球变化、开售/串关/停售状态、开赛时间或快照有效期），需重新 fetch";
+      Object.assign(leg.rec, { status: "观察", valueState: "unverified", rejectReason: reason,
+        pUsed: null, ev: null, kelly: null, tierLabel: null });
+      rejected.push({ raw: leg.rec, match: leg.match, rec: leg.rec, reason });
+    }
   }
 
   // 教训对照：按合格候选的特征匹配带「适用」标签的有效教训，命中的教训名写进该候选的快照记录
@@ -1527,12 +1522,11 @@ function runCalc() {
   }
 
   console.log(`银行库 B：${bankroll} 元｜串关腿数：${legs}｜EV 铁线：+${minEv * 100}%`);
-  console.log(`赛事业务日：${data.businessDate}｜抓取时间：${data.fetchedAt}`);
-  const fetchedMs = Date.parse(String(data.fetchedAt).replace(" ", "T") + "+08:00");
-  if (Number.isFinite(fetchedMs) && Date.now() - fetchedMs > 2 * 3600 * 1000) {
-    const ageH = ((Date.now() - fetchedMs) / 3600000).toFixed(1);
-    console.log(`⚠ 距抓取已 ${ageH} 小时，固定奖金可能已漂移，出票前请重新 fetch 核对`);
-  }
+  console.log(`赛事业务日：${data.businessDate}｜官方报价截点：${data.quoteObservedAt ?? "未知"}｜抓取完成：${data.fetchedAt}`);
+  if (!snapshotFresh) console.log("⚠ 报价快照缺失、来源/时间无效或超过五分钟，仅供观察。");
+  const screenCounts = Object.fromEntries(["structural-skip", "heuristic-stop", "deep-reviewed", "unknown"].map((stage) =>
+    [stage, screening.filter((entry) => entry.stage === stage).length]));
+  console.log(`筛查漏斗：${screening.length} 场 → 结构跳过 ${screenCounts["structural-skip"]} / 启发式早停 ${screenCounts["heuristic-stop"]} / 深查 ${screenCounts["deep-reviewed"]} / 未记录 ${screenCounts.unknown} → 提交 ${picks.length} → 合格 ${evaluated.length}`);
   console.log(
     `去水：${devigMethod === "shin" ? "Shin 法" : "比例法"}｜偏离硬上限 ±${devCapPp}pp、且不超过公允概率的 ${Math.round(devRelCap * 100)}%｜让球盘封顶 ${hhadCapPp}pp（±1 盘不败方向 ${noLoseCapPp}pp，超 ${hhadCapPp}pp 须过盘口走势门槛）｜长赔防护：公允概率 <${pct(minFair, 0)} 的方向不接受`
   );
@@ -1542,7 +1536,7 @@ function runCalc() {
       : `正路通道：已关闭（--fav-min-ev ≥ --min-ev）｜逆正路门槛：${antiFavGate ? "开启" : "已关闭（仅警告）"}`
   );
   console.log(
-    `证据时效：证据日期比开盘日早不超过 ${openGraceDays} 天的，按开盘以来的盘口走势核对（--open-grace-days 可调）；更早的视为初盘已定价`
+    "证据时效：逐条主项用首次公开前最后一笔报价比对；缺具体时刻、已动或开盘前公开均待复核，不进仓位。"
   );
   if (lessonsRead)
     console.log(
@@ -1585,7 +1579,7 @@ function runCalc() {
 
   if (showGap && gapTable.length) {
     console.log(
-      "== 方向缺口表（--show-gap 诊断用：各方向过 EV 铁线所需偏离。dev 必须先由证据决定，禁止照此表填 dev 或选方向） =="
+      "== 方向缺口表（旧方向信号口径，不能用于独立价值或推荐） =="
     );
     for (const g of gapTable) {
       const rows = g.rows
@@ -1603,7 +1597,7 @@ function runCalc() {
     console.log();
   }
   console.log(
-    `== 单场候选评估（采信p = 公允 + λ×偏离，λ=${shrink}；EV/凯利/仓位一律按采信p计算） ==`
+    `== 单场候选评估（λ=${shrink} 仅用于方向信号；EV/凯利按独立概率下界） ==`
   );
   for (const e of evaluated) {
     // 正路腿的单关参考仓位同样封顶（串关封顶的 2 倍）：短赔凯利值虚高，不按原表给大仓
@@ -1617,14 +1611,14 @@ function runCalc() {
         : `${signed(e.dev * 100)}pp`;
     console.log(
       `✅ ${e.desc}｜公允=${pct(e.pMkt)}(水位${e.margin.toFixed(3)}) 判断p=${pct(e.prob, 1)}(${devStr}) ` +
-        `采信p=${pct(e.pUsed, 1)} EV=${pct(e.ev)}(主张${pct(e.evClaimed)}${e.lane === "fav" && laneOpen ? `，正路线+${+(e.evLine * 100).toFixed(2)}%` : ""}) 凯利=${pct(e.kelly)} → ${e.tier.label} ${singlePct}%${singleCapped ? "(正路腿封顶)" : ""}` +
+        `独立p下界=${pct(e.pUsed, 1)} EV=${pct(e.ev)}${e.lane === "fav" && laneOpen ? `（正路线+${+(e.evLine * 100).toFixed(2)}%）` : ""} 凯利=${pct(e.kelly)} → ${e.tier.label} ${singlePct}%${singleCapped ? "(正路腿封顶)" : ""}` +
         `${singleStake >= 2 ? `（约${singleStake}元/单关参考）` : "（单关金额不足2元）"}`
     );
     if (e.mv)
       console.log(
         `   盘口走势：初盘→现 ${signed(e.mv.driftOpenPp)}pp` +
           (e.mv.driftSinceEvPp != null
-            ? `｜证据日期后 ${signed(e.mv.driftSinceEvPp)}pp`
+            ? `｜首次公开后 ${signed(e.mv.driftSinceEvPp)}pp`
             : "") +
           (e.mv.tag ? `（${MOVE_LABEL[e.mv.tag]}）` : "") +
           `｜变盘 ${e.mv.changes} 次，最近 ${e.mv.lastChangeAt.slice(5, 16)}`
@@ -1634,7 +1628,8 @@ function runCalc() {
   }
   for (const r of rejected) {
     console.log(
-      `⛔ ${r.raw?.matchNumStr ?? r.match?.matchNumStr ?? "?"}｜${r.reason}`
+      `${r.rec.valueState === "unverified" ? "观察" : "⛔"} ${r.raw?.matchNumStr ?? "?"}｜${r.reason}` +
+      (Number.isFinite(r.rec.signalProbability) ? `｜方向试算 ${pct(r.rec.signalProbability)}（非独立 EV）` : "")
     );
   }
   if (lessonHits.length) {
@@ -1664,13 +1659,14 @@ function runCalc() {
   };
   pickIdx(k, legs, 0, [], (idxs) => {
     const legsSel = idxs.map((i) => evaluated[i]);
-    const leagues = new Set(legsSel.map((l) => l.league));
-    if (leagues.size !== legs) {
+    const leagues = new Set(legsSel.map((l) => l.leagueKey));
+    const matches = new Set(legsSel.map((l) => l.match.matchId));
+    if (leagues.size !== legs || leagues.has(undefined) || leagues.has("") || matches.size !== legs) {
       sameLeagueSkipped.push(legsSel.map((l) => l.desc).join(" + "));
       return; // 铁律一：绝不串同一联赛
     }
     const O = legsSel.reduce((a, l) => a * l.odds, 1);
-    const P = legsSel.reduce((a, l) => a * l.pUsed, 1);
+    const { independent, stressed: P } = stressJoint(legsSel.map((leg) => leg.pUsed));
     if (P < minHit) {
       belowHit++; // 命中率下限：剔除彩票型组合
       return;
@@ -1692,18 +1688,19 @@ function runCalc() {
     );
     if (stake >= 2)
       combos.push({
-        legsSel, O, P, ev, kelly, tier, pctValue, stake, sameArch, hasFavLane, favCapped,
+        legsSel, O, P, independent, ev, kelly, tier, pctValue, stake, sameArch, hasFavLane, favCapped,
       });
     else underfunded++;
   });
 
   console.log(
-    `== ${legs}串1 组合（按采信p计算；已自动执行：EV>+${minEv * 100}%、跨联赛、命中率≥${pct(minHit, 0)}、凯利减半、2元取整；按串关凯利排序） ==`
+    `== ${legs}串1 组合（压力情景 ρ=−${STRESS_RHO}；跨联赛、压力 EV>+${minEv * 100}% / 命中率≥${pct(minHit, 0)}、凯利表仓位减半） ==`
   );
   let shown = [];
+  let starStake = 0;
   if (!combos.length) {
     console.log(
-      "无合格组合 → 今日弃盘。候选不足、同联赛、命中率过低、仓位不足 2 元，或判断的边际经收缩后站不住，都会导致空结果——弃盘本身就是纪律。"
+      "无合格组合 → 今日弃盘。投入 0 元；不为出单调整阈值或补腿。"
     );
     console.log(
       "提示：不要为了出单而上调 dev、更换方向或放松参数；λ 等参数是否调整应由 calibrate 的校准数据决定。"
@@ -1727,7 +1724,8 @@ function runCalc() {
     const visible = shown.slice(0, maxShow);
     const usedMatches = new Set();
     for (const c of visible) {
-      const ids = c.legsSel.map((l) => l.match.matchNumStr);
+      if (c.legsSel.some((leg) => leg.devWarn || leg.rec.valueState !== "qualified")) continue;
+      const ids = c.legsSel.map((l) => l.match.matchId);
       if (ids.some((id) => usedMatches.has(id))) continue;
       c.starred = true;
       ids.forEach((id) => usedMatches.add(id));
@@ -1739,7 +1737,7 @@ function runCalc() {
         `${c.starred ? "⭐" : "  "} ${c.legsSel.map((l) => l.desc).join(" 串 ")}`
       );
       console.log(
-        `     综合奖金=${c.O.toFixed(2)} 串关命中率=${pct(c.P, 1)} 串关EV=${pct(c.ev)} 串关凯利=${pct(c.kelly)}` +
+        `     综合奖金=${c.O.toFixed(2)} 独立假设=${pct(c.independent, 1)} 压力命中率=${pct(c.P, 1)} 压力EV=${pct(c.ev)} 压力凯利=${pct(c.kelly)}` +
           ` → ${c.tier.label}半仓 ${c.pctValue}%${c.favCapped ? `（含正路腿，仓位封顶 ${favStakeCap}%）` : ""} = ${c.stake} 元｜理论返还 ${ret} 元｜最坏亏损 ${c.stake} 元`
       );
       // 全部为正路腿的组合天然同为"胜平负热门胜"，跨联赛下不属于同构盘口风险，不重复提示
@@ -1747,13 +1745,8 @@ function runCalc() {
         console.log(
           `     ⚠ 两腿为同玩法同方向（同构盘口），市场误读会一起错，请复核`
         );
-      const warned = c.legsSel.filter((l) => l.devWarn);
-      if (warned.length)
-        console.log(
-          `     ⚠ 含待复核腿（${warned.map((l) => l.match.matchNumStr).join("、")}）：盘口走势提示证据可能已被定价或被市场否定，复核通过前不要执行`
-        );
     });
-    const starStake = visible
+    starStake = visible
       .filter((c) => c.starred)
       .reduce((a, c) => a + c.stake, 0);
     const totalStake = shown.reduce((a, c) => a + c.stake, 0);
@@ -1785,33 +1778,54 @@ function runCalc() {
     console.log(`\n同联赛组合已被铁律一剔除 ${sameLeagueSkipped.length} 个：`);
     sameLeagueSkipped.slice(0, 5).forEach((s) => console.log(`   - ${s}`));
   }
-  if (!hasFlag("--no-save")) {
+  if (!noSave) {
     // 快照按运行累积：本次未再提交的旧候选标记 dropped 保留，复盘校准用全量而非幸存者
-    const keyOf = (c) => `${c.matchNumStr}|${c.pool}|${c.pick}`;
+    const keyOf = (c) => `${c.matchId ?? c.matchNumStr}|${c.pool}|${c.goalLine ?? ""}|${c.pick}`;
     const nowKeys = new Set(records.map(keyOf));
     const carried = (prev?.candidates ?? [])
       .filter((c) => !nowKeys.has(keyOf(c)))
       .map((c) => ({ ...c, dropped: true }));
     const calcAt = nowBeijing();
+    const storedCombos = combos.map((combo) => ({
+      legs: combo.legsSel.map((leg) => leg.match.matchNumStr),
+      legDetails: combo.legsSel.map((leg) => ({
+        matchNumStr: leg.match.matchNumStr,
+        matchId: leg.match.matchId,
+        pool: leg.pool,
+        pick: leg.pick,
+        goalLine: leg.goalLine,
+        odds: leg.odds,
+      })),
+      desc: combo.legsSel.map((leg) => leg.desc).join(" 串 "),
+      oddsCombined: combo.O,
+      probCombined: combo.P,
+      probIndependent: combo.independent,
+      ev: combo.ev,
+      kelly: combo.kelly,
+      stakePct: combo.pctValue,
+      stake: combo.stake,
+      sameArch: combo.sameArch,
+      hasFavLane: combo.hasFavLane,
+      starred: !!combo.starred,
+    }));
     const runs = [
       ...(Array.isArray(prev?.runs) ? prev.runs : []),
       {
         calcAt,
         dataFetchedAt: data.fetchedAt ?? null,
-        picks: records.map((r) => ({
-          matchNumStr: r.matchNumStr,
-          pool: r.pool,
-          pick: r.pick,
-          devPp: Number.isFinite(r.dev) ? r.dev * 100 : null,
-          status: r.status,
-        })),
+        quoteObservedAt: data.quoteObservedAt ?? null,
+        devig: devigMethod,
+        screening,
+        candidates: records,
+        combos: storedCombos,
       },
     ];
-    fs.writeFileSync(
+    saveJsonAtomically(ledgerPath, ledger);
+    saveJsonAtomically(
       predOut,
-      JSON.stringify(
         {
           fetchedAt: data.fetchedAt ?? null,
+          quoteObservedAt: data.quoteObservedAt ?? null,
           calcAt,
           businessDate: data.businessDate,
           shrink,
@@ -1820,7 +1834,7 @@ function runCalc() {
           minFair,
           minEv,
           devig: devigMethod,
-          mode: "model-dev",
+          mode: "independent-value",
           devLadderPp: ladderPp,
           hhadCapPp,
           noLoseCapPp,
@@ -1828,7 +1842,10 @@ function runCalc() {
           favMinFair,
           favStakeCapPct: favStakeCap,
           antiFavGate,
-          openGraceDays,
+          screening,
+          screenCounts,
+          totalStake: starStake,
+          stressRho: STRESS_RHO,
           laneSubmissions: laneSub,
           poolSubmissions: poolSub,
           poolConcentrationWarning: poolConcWarn,
@@ -1843,34 +1860,10 @@ function runCalc() {
                 digest: lessonsRead.digest,
               }
             : null,
-          rejectedEvidenceDates: rejectedEvDates,
           candidates: [...records, ...carried],
-          combos: combos.map((c) => ({
-            legs: c.legsSel.map((l) => l.match.matchNumStr),
-            legDetails: c.legsSel.map((l) => ({
-              matchNumStr: l.match.matchNumStr,
-              pool: l.pool,
-              pick: l.pick,
-              goalLine: l.goalLine,
-              odds: l.odds,
-            })),
-            desc: c.legsSel.map((l) => l.desc).join(" 串 "),
-            oddsCombined: c.O,
-            probCombined: c.P,
-            ev: c.ev,
-            kelly: c.kelly,
-            stakePct: c.pctValue,
-            stake: c.stake,
-            sameArch: c.sameArch,
-            hasFavLane: c.hasFavLane,
-            starred: !!c.starred,
-          })),
+          combos: storedCombos,
           runs,
-        },
-        null,
-        2
-      ),
-      "utf8"
+        }
     );
     console.log(
       `\n预测快照已写入：${predOut}（第 ${runs.length} 次运行；含全部候选与被撤回候选${carried.length ? ` ${carried.length} 条` : ""}，复盘校准用）`
@@ -1995,28 +1988,36 @@ async function fetchResults() {
 // ---------------- calibrate ----------------
 
 function runCalibrate() {
-  const predPaths = [];
-  const matchPaths = [];
+  const predPaths = new Set();
+  const matchPaths = new Set();
   for (let i = 0; i < process.argv.length - 1; i++) {
     if (process.argv[i] === "--pred" && process.argv[i + 1])
-      predPaths.push(process.argv[i + 1]);
+      predPaths.add(fs.realpathSync(process.argv[i + 1]));
     if (process.argv[i] === "--matches" && process.argv[i + 1])
-      matchPaths.push(process.argv[i + 1]);
+      matchPaths.add(fs.realpathSync(process.argv[i + 1]));
   }
   const resultsPath = arg("--results");
-  if (!predPaths.length || !resultsPath)
+  if (!predPaths.size || !resultsPath)
     die("calibrate 需要 --pred <预测快照.json>（可多次传入）和 --results <赛果.json>");
   const resultsDoc = loadJson(resultsPath, "赛果");
-  const samples = [];
-  const parlays = [];
+  const sampleIndex = new Map();
+  const parlayIndex = new Map();
+  const horizonIndex = new Map();
+  const screenByDate = new Map();
+  let duplicateSelections = 0;
   let usedFiles = 0;
   let structuralSkipped = 0;
   const submittedByDate = new Map(); // 业务日 → 出现过候选记录的场次编号（含被拒收/撤回，即"经过处理"的场）
   const devigByDate = new Map();
+  const selectionKey = (businessDate, leg, result) =>
+    JSON.stringify([businessDate, result?.matchId ?? leg.matchId ?? leg.matchNumStr, leg.pool, leg.goalLine ?? null, leg.pick]);
+  const keepEarliest = (index, key, sample) => {
+    if (sample.observedMs < (index.get(key)?.observedMs ?? Infinity) || !index.has(key)) index.set(key, sample);
+  };
   const outcomeOf = (score, pool, goalLine) => {
     const m = String(score ?? "").match(/^\s*(\d+)\s*[-:]\s*(\d+)\s*$/);
-    if (!m) return null;
-    const hg = Number(m[1]) + (pool === "hhad" ? Number(goalLine ?? 0) : 0);
+    if (!m || (pool === "hhad" && (goalLine == null || !Number.isInteger(Number(goalLine))))) return null;
+    const hg = Number(m[1]) + (pool === "hhad" ? Number(goalLine) : 0);
     const ag = Number(m[2]);
     return hg > ag ? "h" : hg === ag ? "d" : "a";
   };
@@ -2030,85 +2031,116 @@ function runCalibrate() {
       continue;
     }
     usedFiles++;
+    const runs = (doc.runs ?? []).filter((run) => Array.isArray(run.candidates));
+    const legacy = (doc.candidates ?? []).filter((candidate) => !Object.hasOwn(candidate, "quoteObservedAt"));
+    const views = runs.length ? [...runs, ...(legacy.length ? [{ ...doc, candidates: legacy, combos: [] }] : [])] : [doc];
+    const stageMap = screenByDate.get(doc.businessDate) ?? new Map();
+    for (const entry of views.flatMap((view) => view.screening ?? [])) {
+      const key = entry.matchNumStr;
+      if (!stageMap.has(key) || stageMap.get(key) === "unknown") stageMap.set(key, entry.stage);
+    }
+    screenByDate.set(doc.businessDate, stageMap);
     if (!submittedByDate.has(doc.businessDate))
       submittedByDate.set(doc.businessDate, new Set());
-    for (const c of doc.candidates ?? [])
+    for (const c of views.flatMap((view) => view.candidates ?? []))
       if (c.matchNumStr) submittedByDate.get(doc.businessDate).add(c.matchNumStr);
     devigByDate.set(doc.businessDate, doc.devig ?? "proportional");
-    const method = doc.devig ?? "proportional"; // 旧快照均为比例去水
-    for (const c of doc.candidates ?? []) {
-      if (!Number.isFinite(c.pUsed) || !Number.isFinite(c.pMkt)) {
-        structuralSkipped++; // 结构性拒收（编号不存在/深盘/已开赛等）无概率字段
-        continue;
+    for (const view of views) {
+      const method = view.devig ?? doc.devig ?? "proportional";
+      for (const c of view.candidates ?? []) {
+        const signal = c.signalProbability ?? c.pUsed;
+        if (!Number.isFinite(signal) || !Number.isFinite(c.pMkt)) {
+          structuralSkipped++; // 结构性拒收（编号不存在/深盘/已开赛等）无概率字段
+          continue;
+        }
+        const r = dayResults[c.matchNumStr];
+        if (!r?.score || r.cancelled) continue;
+        const actual = outcomeOf(r.score, c.pool, c.goalLine);
+        if (!actual) {
+          console.log(`⚠ 比分无法解析：${doc.businessDate} ${c.matchNumStr} "${r.score}"`);
+          continue;
+        }
+        // CLV：收盘公允概率 − 下注时公允概率（同一去水方法、同一让球线）
+        let clv = null;
+        const cl = r.closing?.[c.pool];
+        if (
+          cl &&
+          (c.pool === "had" || Number(cl.goalLine ?? 0) === Number(c.goalLine ?? 0))
+        ) {
+          const fairClose = poolFair(cl, method);
+          if (fairClose) clv = fairClose[c.pick] - c.pMkt;
+        }
+        // 正路 / 逆正路归类：新快照直接带 lane / favDir；旧快照用胜平负收盘价现算热门方
+        const favClose = r.closing?.had ? favInfo({ had: r.closing.had }, method) : null;
+        const lane =
+          "lane" in c
+            ? c.lane
+            : laneOf(favClose, doc.favMinFair ?? 0.6, c.pool, c.goalLine, c.pick);
+        const favDir = c.favDir ?? favClose?.dir ?? null;
+        const hadActual = outcomeOf(r.score, "had", 0);
+        const observed = timestamp(c.quoteObservedAt ?? view.quoteObservedAt);
+        const kickoff = timestamp(c.kickoffAt);
+        if (observed >= kickoff) continue;
+        const observedMs = Number.isFinite(observed) ? observed :
+          Number.isFinite(beijingTimestamp(view.dataFetchedAt ?? view.fetchedAt)) ? beijingTimestamp(view.dataFetchedAt ?? view.fetchedAt) : Infinity;
+        const lead = (kickoff - observed) / 60_000;
+        const horizon = !Number.isFinite(lead) ? "未知" : lead <= 90 ? "≤90分" : lead <= 360 ? "90分–6小时" : ">6小时";
+        const sample = {
+          ...c,
+          businessDate: doc.businessDate,
+          matchId: r.matchId ?? c.matchId ?? c.matchNumStr,
+          observedMs,
+          independentProbability: c.reference?.probability ?? null,
+          pUsed: signal,
+          actual,
+          hit: actual === c.pick ? 1 : 0,
+          clv,
+          lane: lane ?? null,
+          favWon: favDir ? (hadActual === favDir ? 1 : 0) : null,
+        };
+        const key = selectionKey(doc.businessDate, c, r);
+        if (sampleIndex.has(key)) duplicateSelections++;
+        keepEarliest(sampleIndex, key, sample);
+        keepEarliest(horizonIndex, JSON.stringify([horizon, key]), { ...sample, horizon });
       }
-      const r = dayResults[c.matchNumStr];
-      if (!r?.score || r.cancelled) continue;
-      const actual = outcomeOf(r.score, c.pool, c.goalLine);
-      if (!actual) {
-        console.log(`⚠ 比分无法解析：${doc.businessDate} ${c.matchNumStr} "${r.score}"`);
-        continue;
+      // 串关层面：用快照里的组合 + 赛果算实际命中
+      for (const cb of view.combos ?? []) {
+        const legsD =
+          cb.legDetails ??
+          (cb.legs ?? []).map((n) =>
+            (view.candidates ?? []).find(
+              (c) => c.matchNumStr === n && c.status === "合格" && !c.dropped
+            )
+          );
+        if (!legsD.length || legsD.some((l) => !l)) continue;
+        const outs = legsD.map((l) => {
+          const r = dayResults[l.matchNumStr];
+          if (!r?.score || r.cancelled) return null;
+          const a = outcomeOf(r.score, l.pool, l.goalLine);
+          return a == null ? null : a === l.pick;
+        });
+        if (outs.some((x) => x == null)) continue;
+        const key = JSON.stringify(legsD.map((leg) => selectionKey(doc.businessDate, leg, dayResults[leg.matchNumStr])).sort());
+        const quote = timestamp(view.quoteObservedAt);
+        keepEarliest(parlayIndex, key, {
+          observedMs: Number.isFinite(quote) ? quote : Infinity,
+          P: cb.probCombined,
+          O: cb.oddsCombined,
+          stake: cb.stake ?? 0,
+          starred: cb.starred === true,
+          hasStarFlag: typeof cb.starred === "boolean",
+          hit: outs.every(Boolean) ? 1 : 0,
+        });
       }
-      // CLV：收盘公允概率 − 下注时公允概率（同一去水方法、同一让球线）
-      let clv = null;
-      const cl = r.closing?.[c.pool];
-      if (
-        cl &&
-        (c.pool === "had" || Number(cl.goalLine ?? 0) === Number(c.goalLine ?? 0))
-      ) {
-        const fairClose = poolFair(cl, method);
-        if (fairClose) clv = fairClose[c.pick] - c.pMkt;
-      }
-      // 正路 / 逆正路归类：新快照直接带 lane / favDir；旧快照用胜平负收盘价现算热门方
-      const favClose = r.closing?.had ? favInfo({ had: r.closing.had }, method) : null;
-      const lane =
-        "lane" in c
-          ? c.lane
-          : laneOf(favClose, doc.favMinFair ?? 0.6, c.pool, c.goalLine, c.pick);
-      const favDir = c.favDir ?? favClose?.dir ?? null;
-      const hadActual = outcomeOf(r.score, "had", 0);
-      samples.push({
-        ...c,
-        businessDate: doc.businessDate,
-        actual,
-        hit: actual === c.pick ? 1 : 0,
-        clv,
-        lane: lane ?? null,
-        favWon: favDir ? (hadActual === favDir ? 1 : 0) : null,
-      });
-    }
-    // 串关层面：用快照里的组合 + 赛果算实际命中
-    for (const cb of doc.combos ?? []) {
-      const legsD =
-        cb.legDetails ??
-        (cb.legs ?? []).map((n) =>
-          (doc.candidates ?? []).find(
-            (c) => c.matchNumStr === n && c.status === "合格" && !c.dropped
-          )
-        );
-      if (!legsD.length || legsD.some((l) => !l)) continue;
-      const outs = legsD.map((l) => {
-        const r = dayResults[l.matchNumStr];
-        if (!r?.score || r.cancelled) return null;
-        const a = outcomeOf(r.score, l.pool, l.goalLine);
-        return a == null ? null : a === l.pick;
-      });
-      if (outs.some((x) => x == null)) continue;
-      parlays.push({
-        P: cb.probCombined,
-        O: cb.oddsCombined,
-        stake: cb.stake ?? 0,
-        starred: cb.starred === true,
-        hasStarFlag: typeof cb.starred === "boolean",
-        hit: outs.every(Boolean) ? 1 : 0,
-      });
     }
   }
+  const samples = [...sampleIndex.values()];
+  const parlays = [...parlayIndex.values()];
   if (!samples.length) {
     console.log(
       "没有可校准的样本：赛果文件需包含对应业务日与场次编号的比分（score: \"主-客\"）。可先跑 results 子命令抓官方赛果。"
     );
-    return;
-  }
+  } else {
   const n = samples.length;
   const sum = (list, f) => list.reduce((a, s) => a + f(s), 0);
   const brier = (key, list = samples) =>
@@ -2118,19 +2150,26 @@ function runCalibrate() {
       ? `${((sum(list, (s) => s.hit * s.odds - 1) / list.length) * 100).toFixed(1)}%`
       : "n/a";
   const final = samples.filter((s) => s.status === "合格" && !s.dropped);
+  const fixtures = new Set(samples.map((sample) => `${sample.businessDate}:${sample.matchId}`));
 
   console.log(
-    `样本：${n} 条（来自 ${usedFiles} 个预测快照；其中最终合格 ${final.length} 条、被撤回 ${samples.filter((s) => s.dropped).length} 条）｜赛果来源：${resultsPath}`
+    `样本：${n} 条（${fixtures.size} 场、${usedFiles} 个预测快照；重复选项 ${duplicateSelections} 条，仅保留最早；其中合格 ${final.length} 条）｜赛果来源：${resultsPath}`
   );
   if (structuralSkipped)
     console.log(`（另有 ${structuralSkipped} 条结构性拒收候选无概率字段，不计入）`);
-  if (n < 100)
+  if (fixtures.size < 100)
     console.log(
       `⚠ 样本仅 ${n} 条：以下指标噪声很大，只能看方向，不足以据此调参（累计 100+ 条再下结论）`
     );
   console.log(
-    `\nBrier 分数（越低越准）：判断p=${brier("pClaimed").toFixed(4)}｜采信p=${brier("pUsed").toFixed(4)}｜市场公允p=${brier("pMkt").toFixed(4)}`
+    `\n方向信号 Brier（不是独立价值验证）：判断p=${brier("pClaimed").toFixed(4)}｜收缩信号=${brier("pUsed").toFixed(4)}｜市场公允p=${brier("pMkt").toFixed(4)}`
   );
+  const independent = samples.filter((sample) => Number.isFinite(sample.independentProbability));
+  if (independent.length) console.log(`独立概率 Brier：${brier("independentProbability", independent).toFixed(4)}｜同批市场 ${brier("pMkt", independent).toFixed(4)}｜n=${independent.length}`);
+  for (const horizon of [">6小时", "90分–6小时", "≤90分", "未知"]) {
+    const group = [...horizonIndex.values()].filter((sample) => sample.horizon === horizon);
+    if (group.length) console.log(`  ${horizon}：${group.length} 条｜信号 Brier ${brier("pUsed", group).toFixed(4)}，时段样本不相加`);
+  }
   const mk = brier("pMkt");
   const mu = brier("pUsed");
   if (mu < mk)
@@ -2313,13 +2352,14 @@ function runCalibrate() {
     pl("全部组合", parlays);
     if (parlays.some((c) => c.hasStarFlag)) pl("⭐ 推荐组合", parlays.filter((c) => c.starred));
     console.log(
-      "  → 实际命中率长期低于预测命中率 = 采信p 仍然过度自信，调低 λ；组合间共用场次，命中并不独立。"
+      "  → 实际命中率长期低于压力命中率时，检查独立概率与联合情景，而非调整人工 λ 促成出单。"
     );
+  }
   }
 
   // 弃盘侧对照：待筛查但未提交任何候选的场次（早停 / 无信号弃盘）。此前校准只看提交过的候选，
   // 早停的假阴性完全不可测——需 --matches 指向 fetch 写出的赛事数据文件才能统计
-  if (!matchPaths.length) {
+  if (!matchPaths.size) {
     console.log(
       "\n弃盘侧对照：未提供 --matches（fetch 写出的 sporttery-matches-<业务日>.json，可多次传入），无法统计早停 / 无信号弃盘场次的实际赛果。"
     );
@@ -2329,6 +2369,8 @@ function runCalibrate() {
     );
     const ab = { n: 0, up: 0 };
     const sb = { n: 0, up: 0 };
+    const seenMarkets = new Set();
+    const stageResults = new Map();
     const upsetRows = [];
     let favProfit = 0;
     const resLabel = { h: "主胜", d: "平", a: "客胜" };
@@ -2360,8 +2402,16 @@ function runCalibrate() {
         const fav = favInfo({ had: cl }, method);
         const actual = outcomeOf(r.score, "had", 0);
         if (!fav || !actual) continue;
+        const matchKey = `${md.businessDate}:${r.matchId ?? m.matchId ?? m.matchNumStr}`;
+        if (seenMarkets.has(matchKey)) continue;
+        seenMarkets.add(matchKey);
         matched++;
         const upset = actual !== fav.dir;
+        const stage = screenByDate.get(md.businessDate)?.get(m.matchNumStr) ?? "unknown";
+        const row = stageResults.get(stage) ?? { n: 0, upset: 0 };
+        row.n++;
+        if (upset) row.upset++;
+        stageResults.set(stage, row);
         if (submitted.has(m.matchNumStr)) {
           sN++;
           if (upset) sUp++;
@@ -2394,6 +2444,7 @@ function runCalibrate() {
           `    ${x.num} ${x.teams} ${x.score}（${resLabel[x.actual]} @${x.odds.toFixed(2)}，热门方向收盘公允 ${pct(x.favFair, 0)}）`
         );
     }
+    for (const [stage, row] of stageResults) console.log(`  筛查记录 ${stage}：n=${row.n}｜热门不胜 ${pct(row.upset / row.n, 1)}（不是漏掉的正 EV 数）`);
     if (ab.n) {
       let zLine = "";
       if (sb.n) {
@@ -2436,7 +2487,7 @@ const failAsync = (e) => {
 if (cmd === "fetch") {
   fetchMatches().catch(failAsync);
 } else if (cmd === "calc") {
-  runCalc();
+  runCalc().catch(failAsync);
 } else if (cmd === "results") {
   fetchResults().catch(failAsync);
 } else if (cmd === "calibrate") {
@@ -2447,7 +2498,7 @@ if (cmd === "fetch") {
   console.log(
     "用法:\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history] [--show-skipped] [--devig shin|proportional] [--shrink 0.7] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-ev 0.08] [--fav-min-ev 0.04] [--fav-min-fair 0.6]\n" +
-      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]\n" +
+      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off]\n" +
       "  node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE [--matches FILE ...]\n" +
       "  node sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FILE]\n" +
