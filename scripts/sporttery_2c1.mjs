@@ -635,7 +635,7 @@ async function fetchMatches() {
   );
   if (activeLeagues.length < 2) {
     console.log(
-      `⚠ 待筛查场次仅覆盖 ${activeLeagues.length} 个联赛 → 无法组成正式跨联赛 2串1。无需搜索新闻；用空候选（picks: []）运行 calc，检查是否有弃盘备选。`
+      `⚠ 待筛查场次仅覆盖 ${activeLeagues.length} 个联赛 → 无法组成跨联赛 2串1。无需搜索新闻；没有跨联赛评估结果时不补备选。`
     );
   } else {
     const byLeague = new Map();
@@ -928,7 +928,8 @@ function loadJson(path, what) {
   }
 }
 
-async function findFallback(businessDate, evaluated, { legs, devigMethod, minFair }) {
+async function findFallback(businessDate, assessed, legs) {
+  if (assessed.length < legs) return null;
   const value = await getJson(API_URL, "弃盘备选实时赛单", { retries: 1, timeoutMs: 5000 });
   if (!Array.isArray(value?.matchInfoList)) throw new Error("缺少业务日列表");
   const day = value.matchInfoList.find((entry) => entry?.businessDate === businessDate);
@@ -946,12 +947,13 @@ async function findFallback(businessDate, evaluated, { legs, devigMethod, minFai
   for (const match of matches) {
     identity(match).forEach((key, index) => counts[index].set(key, (counts[index].get(key) ?? 0) + 1));
   }
-  const known = new Map(evaluated.filter((entry) => entry.format === "dev" && !entry.devWarn)
-    .map((entry) => [entry.match.matchNumStr, entry]));
+  const known = new Map(assessed.map(({ match, rec }) => [match.matchNumStr, { match, ...rec }]));
   const now = Date.now();
   const choices = [];
   for (const match of matches) {
     const [matchId, matchNumStr] = identity(match);
+    const entry = known.get(matchNumStr);
+    if (!entry || keyOf(entry.match.matchId) !== matchId) continue;
     const leagueId = keyOf(match.leagueId);
     const home = keyOf(match.homeTeamAbbName);
     const away = keyOf(match.awayTeamAbbName);
@@ -960,62 +962,49 @@ async function findFallback(businessDate, evaluated, { legs, devigMethod, minFai
         counts[0].get(matchId) !== 1 || counts[1].get(matchNumStr) !== 1 || !(now < kickoff) ||
         Math.abs(num(match.hhad?.goalLine) ?? 0) >= 3 || !Array.isArray(match.poolList)) continue;
 
-    for (const pool of ["had", "hhad"]) {
-      const matching = match.poolList.filter((meta) => meta?.poolCode === pool.toUpperCase());
-      const [meta] = matching;
-      if (matching.length !== 1 || meta.poolStatus !== "Selling" || ![1, "1"].includes(meta.bettingAllup)) continue;
-      const deadline = meta.poolCloseDate || meta.poolCloseTime
-        ? Math.min(kickoff, timestamp(meta.poolCloseDate, meta.poolCloseTime)) : kickoff;
-      if (!(now < deadline)) continue;
-      const quote = match[pool];
-      const goalLine = pool === "hhad" ? quoteNumber(quote?.goalLine) : null;
-      if (!quote || (pool === "hhad" && !Number.isInteger(goalLine))) continue;
-      const prices = Object.fromEntries(DIRS.map((pick) => [pick, quoteNumber(quote[pick])]));
-      if (Object.values(prices).some((odds) => !Number.isFinite(odds) || odds <= 1)) continue;
-      const fair = poolFair(prices, devigMethod);
-      const entry = known.get(matchNumStr);
-      const sameQuote = entry?.pool === pool && keyOf(entry.match.matchId) === matchId &&
-        entry.match.home === home && entry.match.away === away && entry.match.matchDate === match.matchDate &&
-        entry.match.matchTime?.slice(0, 5) === match.matchTime.slice(0, 5) && entry.goalLine === goalLine &&
-        DIRS.every((pick) => quoteNumber(entry.match[pool][pick]) === prices[pick]);
-      for (const pick of DIRS) {
-        if (!(fair[pick] > 0 && fair[pick] <= 1 && fair[pick] >= minFair)) continue;
-        choices.push({ matchId, matchNumStr, leagueId, home, away, pool, pick, goalLine, deadline,
-          odds: prices[pick], marketP: fair[pick], modelP: sameQuote && entry.pick === pick ? entry.pUsed : null });
-      }
-    }
+    const { pool, pick, pUsed } = entry;
+    const matching = match.poolList.filter((meta) => meta?.poolCode === pool.toUpperCase());
+    const [meta] = matching;
+    if (matching.length !== 1 || meta.poolStatus !== "Selling" || ![1, "1"].includes(meta.bettingAllup)) continue;
+    const deadline = meta.poolCloseDate || meta.poolCloseTime
+      ? Math.min(kickoff, timestamp(meta.poolCloseDate, meta.poolCloseTime)) : kickoff;
+    if (!(now < deadline)) continue;
+    const quote = match[pool];
+    const goalLine = pool === "hhad" ? quoteNumber(quote?.goalLine) : null;
+    if (!quote || (pool === "hhad" && !Number.isInteger(goalLine))) continue;
+    const sameQuote = entry.match.home === home && entry.match.away === away &&
+      entry.match.matchDate === match.matchDate && entry.match.matchTime?.slice(0, 5) === match.matchTime.slice(0, 5) &&
+      entry.goalLine === goalLine && DIRS.every((direction) => {
+        const price = quoteNumber(quote[direction]);
+        return Number.isFinite(price) && price > 1 && price === quoteNumber(entry.match[pool][direction]);
+      });
+    if (!sameQuote) continue;
+    choices.push({ matchId, matchNumStr, leagueId, home, away, pool, pick, goalLine, deadline,
+      odds: quoteNumber(quote[pick]), pUsed, ev: entry.ev, rejectReason: entry.rejectReason ?? null });
   }
 
-  const choose = (model) => {
-    const score = (leg) => model ? leg.modelP * leg.odds : leg.marketP;
-    const sorted = choices.filter((leg) => Date.now() < leg.deadline && (!model || leg.modelP !== null))
-      .sort((left, right) => score(right) - score(left) || right.marketP - left.marketP || left.odds - right.odds);
-    const leagues = new Set();
-    const chosen = [];
-    for (const leg of sorted) {
-      if (leagues.has(leg.leagueId)) continue;
-      leagues.add(leg.leagueId);
-      chosen.push(leg);
-      if (chosen.length === legs) return chosen;
-    }
-    return null;
-  };
-  const model = choose(true);
-  const chosen = model ?? choose(false);
-  if (!chosen || chosen.some((leg) => Date.now() >= leg.deadline)) return null;
-  const probability = chosen.reduce((product, leg) => product * (model ? leg.modelP : leg.marketP), 1);
+  choices.sort((left, right) => right.ev - left.ev || right.pUsed - left.pUsed || left.odds - right.odds);
+  const leagues = new Set();
+  const chosen = [];
+  for (const leg of choices) {
+    if (leagues.has(leg.leagueId) || Date.now() >= leg.deadline) continue;
+    leagues.add(leg.leagueId);
+    chosen.push(leg);
+    if (chosen.length === legs) break;
+  }
+  if (chosen.length !== legs || chosen.some((leg) => Date.now() >= leg.deadline)) return null;
+  const probability = chosen.reduce((product, leg) => product * leg.pUsed, 1);
   const oddsCombined = chosen.reduce((product, leg) => product * leg.odds, 1);
   if (!Number.isFinite(oddsCombined)) return null;
   return {
-    basis: model ? "model-dev" : "market-only",
+    basis: "model-dev",
     checkedAt: nowBeijing(),
     probability,
     oddsCombined,
-    ev: model ? probability * oddsCombined - 1 : null,
+    ev: probability * oddsCombined - 1,
     stake: 0,
     starred: false,
-    legDetails: chosen.map(({ matchId, matchNumStr, leagueId, home, away, pool, pick, goalLine, odds }) =>
-      ({ matchId, matchNumStr, leagueId, home, away, pool, pick, goalLine, odds })),
+    legDetails: chosen.map(({ deadline, ...leg }) => leg),
   };
 }
 
@@ -1206,6 +1195,7 @@ async function runCalc() {
   let conflictCount = 0;
   let warnCount = 0;
   const evaluated = [];
+  const fallbackAssessed = [];
   const rejected = [];
   const records = [];
   const notes = [];
@@ -1564,6 +1554,8 @@ async function runCalc() {
     }
     if (devWarn) warnCount++;
     rec.devWarn = devWarn;
+    if (format === "dev" && validEv.length && !devWarn && pUsed > pMkt && Number.isFinite(ev))
+      fallbackAssessed.push({ match: m, rec });
 
     if (ev <= evLine) {
       reject(
@@ -1881,7 +1873,7 @@ async function runCalc() {
   if (!starStake) {
     if (combos.length) console.log("预算内没有星标组合 → 今日弃盘。");
     try {
-      fallback = await findFallback(data.businessDate, evaluated, { legs, devigMethod, minFair });
+      fallback = await findFallback(data.businessDate, fallbackAssessed, legs);
     } catch (error) {
       console.log(`⚠ 弃盘备选实时复核失败：${error.message}`);
     }
@@ -1890,11 +1882,11 @@ async function runCalc() {
       const description = fallback.legDetails.map((leg) =>
         `${leg.matchNumStr} ${leg.home} vs ${leg.away} ${leg.pool === "had" ? "胜平负" : `让球(${leg.goalLine})`}${directions[leg.pick]} @${leg.odds.toFixed(2)}`);
       console.log(`弃盘备选推荐（非星标，0 元）：${description.join(" 串 ")}`);
-      console.log(`  综合奖金=${fallback.oddsCombined.toFixed(2)}｜` + (fallback.basis === "model-dev"
-        ? `按收缩后情景 EV 排序：${pct(fallback.ev)}；非正式推荐，不代表已证实为正 EV。`
-        : `按去水公允概率的独立乘积排序：${pct(fallback.probability)}；未验证独立优势，不报 EV。`));
+      console.log(`  综合奖金=${fallback.oddsCombined.toFixed(2)}｜按本次评估的收缩后情景 EV 排序：${pct(fallback.ev)}；非正式推荐，不代表已证实为正 EV。`);
+      for (const leg of fallback.legDetails)
+        if (leg.rejectReason) console.log(`  ${leg.matchNumStr} 未过正式单腿门槛：${leg.rejectReason}`);
     } else {
-      console.log("没有可实时核对的跨联赛弃盘备选，不凑单。");
+      console.log("没有足够的有证据、可实时核对的跨联赛评估结果，不给备选。");
     }
   }
   if (!hasFlag("--no-save")) {

@@ -31,11 +31,12 @@ function fixture(context) {
     return result.stdout;
   };
   const requestCount = () => readFileSync(join(root, 'market-requests.txt'), 'utf8').trim().split('\n').length;
-  const picks = matches.slice(0, 2).map((entry) => ({
-    matchNumStr: entry.matchNumStr, pool: 'had', pick: 'h', dev: 11,
+  const assess = (entry, dev = 11) => ({
+    matchNumStr: entry.matchNumStr, pool: 'had', pick: 'h', dev,
     evidence: [`[官方] ${date} 隔离测试中的合成停赛公告 https://example.com/${entry.matchId}`],
     reason: '合成证据：对手核心缺阵；测试使用非真实赛单',
-  }));
+  });
+  const picks = matches.slice(0, 2).map((entry) => assess(entry));
   const calc = (entries, ...args) => {
     write('picks.json', { picks: entries });
     const output = run('calc', '--data', 'data.json', '--picks', 'picks.json', '--bankroll', '4000',
@@ -45,7 +46,7 @@ function fixture(context) {
   market();
   run('lessons', '--compact');
   run('fetch', '--no-history', '--date', date, '--out', 'data.json');
-  return { match, matches, market, calc, picks, requestCount };
+  return { matches, market, calc, picks, assess, requestCount };
 }
 
 test('正常星标保持旧版输出，不查询备选赛单', (context) => {
@@ -59,24 +60,41 @@ test('正常星标保持旧版输出，不查询备选赛单', (context) => {
   assert.equal(prediction.combos[0].stake, 40);
 });
 
-test('空候选按市场概率给一组，独立于正式候选清单', (context) => {
-  const { calc, requestCount } = fixture(context);
-  const { output, prediction } = calc([]);
-  assert.equal(requestCount(), 2);
-  assert.match(output, /今日弃盘/);
-  assert.equal([...output.matchAll(/弃盘备选推荐/g)].length, 1);
-  assert.deepEqual(prediction.fallback.legDetails.map((leg) => leg.matchId), ['3', '1']);
-  assert.equal(prediction.fallback.basis, 'market-only');
-  assert.equal(prediction.fallback.ev, null);
-  assert.equal(prediction.fallback.stake, 0);
-  assert.equal(prediction.fallback.starred, false);
-  assert.deepEqual(prediction.combos, []);
-  assert.deepEqual(prediction.candidates, []);
+test('空候选、单腿候选或没有有效证据时，不从市场补腿', (context) => {
+  const { calc, picks, requestCount } = fixture(context);
+  for (const entries of [[], picks.slice(0, 1), [picks[0], { ...picks[1], evidence: [] }],
+    [picks[0], { ...picks[1], dev: 0 }], [picks[0], { ...picks[1], dev: 25 }],
+    [picks[0], { ...picks[1], dev: 13, evidence: [picks[1].evidence[0].replace('[官方]', '[媒体]')] }]]) {
+    const { output, prediction } = calc(entries, '--max-total', '1');
+    assert.match(output, /今日弃盘/);
+    assert.match(output, /没有足够的有证据/);
+    assert.doesNotMatch(output, /弃盘备选推荐/);
+    assert.equal(prediction.fallback, null);
+  }
+  assert.equal(calc(picks, '--shrink', '0').prediction.fallback, null);
+  assert.equal(requestCount(), 1);
 });
 
-test('保留旧版三腿参数，备选仍最多一组且联赛互异', (context) => {
-  const { calc } = fixture(context);
-  const { prediction } = calc([], '--legs', '3');
+test('备选保留只差收益门槛的评估方向，按组合 EV 选一组', (context) => {
+  const { calc, assess, matches } = fixture(context);
+  const { output, prediction } = calc([assess(matches[0], 4),
+    { ...assess(matches[1], 7), pick: 'd' }, assess(matches[2], 5)], '--fav-min-fair', '0.8');
+  const { fallback } = prediction;
+  assert.match(output, /未过正式单腿门槛/);
+  assert.equal([...output.matchAll(/弃盘备选推荐/g)].length, 1);
+  assert.equal(fallback.basis, 'model-dev');
+  assert.deepEqual(fallback.legDetails.map((leg) => [leg.matchId, leg.pick]), [['2', 'd'], ['1', 'h']]);
+  assert.match(fallback.legDetails[1].rejectReason, /未过/);
+  assert.ok(Math.abs(fallback.ev - (fallback.legDetails.reduce((product, leg) => product * (1 + leg.ev), 1) - 1)) < 1e-12);
+  assert.equal(fallback.stake, 0);
+  assert.equal(fallback.starred, false);
+  assert.deepEqual(prediction.combos, []);
+});
+
+test('保留旧版三腿参数，只有评估结果够三条才给备选', (context) => {
+  const { calc, picks, assess, matches } = fixture(context);
+  assert.equal(calc(picks, '--legs', '3').prediction.fallback, null);
+  const { prediction } = calc([...picks, assess(matches[2], 5)], '--legs', '3');
   assert.equal(prediction.fallback.legDetails.length, 3);
   assert.equal(new Set(prediction.fallback.legDetails.map((leg) => leg.leagueId)).size, 3);
   assert.deepEqual(prediction.combos, []);
@@ -94,37 +112,33 @@ test('预算挡住全部星标时，优先复核后未变盘的 dev 腿', (conte
   assert.equal(prediction.fallback.ev, prediction.combos[0].ev);
   matches[1].had.d = '4.60';
   market();
-  const changed = calc(picks, '--max-total', '1').prediction.fallback;
-  assert.equal(changed.basis, 'market-only');
-  assert.equal(changed.ev, null);
+  assert.equal(calc(picks, '--max-total', '1').prediction.fallback, null);
 });
 
-test('只返回不同联赛且实时可串的未开赛场次，市场变化使用新价格', (context) => {
-  const { calc, match, matches, market } = fixture(context);
+test('只用不同联赛且实时明确可串的未开赛评估腿', (context) => {
+  const { calc, picks, matches, market } = fixture(context);
   const closed = beijing(-3600000);
-  const expired = match(6, 60, matches[2].had);
-  Object.assign(expired.poolList[0], { poolCloseDate: closed.slice(0, 10), poolCloseTime: closed.slice(11, 19) });
-  const started = { ...match(7, 70, matches[2].had), matchDate: closed.slice(0, 10), matchTime: closed.slice(11, 19) };
-  const poolStopped = match(2, 20, matches[2].had);
-  poolStopped.poolList[0].poolStatus = 'StopSelling';
-  const unconfirmed = match(5, 50, matches[2].had);
-  delete unconfirmed.poolList[0].bettingAllup;
-  const live = [matches[0], match(4, 10, { h: '1.21', d: '6.00', a: '12.00' }), poolStopped, expired, started,
-    unconfirmed, match(8, 80, { h: '1.12x', d: '10.00', a: '12.00' }), match(9, null), match(10, 100), match(10, 110)];
-  market(live);
-  const noPair = calc([]);
-  assert.equal(noPair.prediction.fallback, null);
-  assert.match(noPair.output, /没有可实时核对的跨联赛弃盘备选/);
-  market([...live, matches[2]]);
-  const pair = calc([]).prediction.fallback.legDetails;
-  assert.deepEqual(pair.map((leg) => leg.matchId), ['4', '3']);
-  assert.equal(pair[0].odds, 1.21);
+  for (const mutate of [
+    (leg) => { leg.leagueId = matches[0].leagueId; },
+    (leg) => { leg.leagueId = null; },
+    (leg) => { leg.matchStatus = 'StopSelling'; },
+    (leg) => { leg.poolList[0].poolStatus = 'StopSelling'; },
+    (leg) => { delete leg.poolList[0].bettingAllup; },
+    (leg) => { Object.assign(leg.poolList[0], { poolCloseDate: closed.slice(0, 10), poolCloseTime: closed.slice(11, 19) }); },
+    (leg) => { Object.assign(leg, { matchDate: closed.slice(0, 10), matchTime: closed.slice(11, 19) }); },
+    (leg) => { leg.had.a = '5.40x'; },
+  ]) {
+    const changed = structuredClone(matches[1]);
+    mutate(changed);
+    market([matches[0], changed, matches[2]]);
+    assert.equal(calc(picks, '--max-total', '1').prediction.fallback, null);
+  }
 });
 
 test('实时数据异常时不回退到旧报价，仍保留弃盘快照', (context) => {
-  const { calc, market } = fixture(context);
+  const { calc, market, picks } = fixture(context);
   market([], { malformed: true });
-  const { output, prediction } = calc([]);
+  const { output, prediction } = calc(picks.map((pick) => ({ ...pick, dev: 4 })));
   assert.match(output, /弃盘备选实时复核失败/);
   assert.equal(prediction.fallback, null);
   assert.deepEqual(prediction.combos, []);
