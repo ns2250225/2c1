@@ -39,80 +39,113 @@ function fixture(context) {
   const picks = matches.slice(0, 2).map((entry) => assess(entry));
   const calc = (entries, ...args) => {
     write('picks.json', { picks: entries });
-    const output = run('calc', '--data', 'data.json', '--picks', 'picks.json', '--bankroll', '4000',
+    const output = run('calc', '--data', 'data.json', '--picks', 'picks.json', '--bankroll', args.includes('--bankroll') ? args[args.indexOf('--bankroll') + 1] : '4000',
       '--devig', 'proportional', '--pred-out', 'pred.json', ...args);
     return { output, prediction: read('pred.json') };
   };
   market();
   run('lessons', '--compact');
   run('fetch', '--no-history', '--date', date, '--out', 'data.json');
-  return { matches, market, calc, picks, assess, requestCount };
+  return { matches, market, calc, picks, assess, requestCount, run, read, write, date };
 }
 
-test('正常星标保持旧版输出，不查询备选赛单', (context) => {
+test('默认每日模式实时复核 A 级，仅一组星标且不重复计额', (context) => {
   const { calc, picks, requestCount } = fixture(context);
   const { output, prediction } = calc(picks);
-  assert.equal(requestCount(), 1);
-  assert.doesNotMatch(output, /弃盘备选推荐/);
-  assert.equal(prediction.fallback, null);
-  assert.equal(prediction.combos.length, 1);
-  assert.equal(prediction.combos[0].starred, true);
-  assert.equal(prediction.combos[0].stake, 40);
+  assert.equal(requestCount(), 2);
+  assert.equal(prediction.mode, 'daily-required');
+  assert.equal(prediction.daily.tier, 'A');
+  assert.equal(prediction.daily.stakeType, 'kelly');
+  assert.equal(prediction.daily.stake, 40);
+  assert.equal(prediction.combos.filter((combo) => combo.starred).length, 1);
+  assert.equal(prediction.combos[0].stake, prediction.daily.stake);
+  assert.doesNotMatch(output, /今日弃盘/);
 });
 
-test('空候选、单腿候选或没有有效证据时，不从市场补腿', (context) => {
+test('严格模式保留原星标，不产生每日组合', (context) => {
   const { calc, picks, requestCount } = fixture(context);
-  for (const entries of [[], picks.slice(0, 1), [picks[0], { ...picks[1], evidence: [] }],
-    [picks[0], { ...picks[1], dev: 0 }], [picks[0], { ...picks[1], dev: 25 }],
-    [picks[0], { ...picks[1], dev: 13, evidence: [picks[1].evidence[0].replace('[官方]', '[媒体]')] }]]) {
-    const { output, prediction } = calc(entries, '--max-total', '1');
-    assert.match(output, /今日弃盘/);
-    assert.match(output, /没有足够的有证据/);
-    assert.doesNotMatch(output, /弃盘备选推荐/);
-    assert.equal(prediction.fallback, null);
-  }
-  assert.equal(calc(picks, '--shrink', '0').prediction.fallback, null);
+  const { prediction } = calc(picks, '--mode', 'strict');
+  assert.equal(prediction.mode, 'strict');
+  assert.equal(prediction.daily, null);
+  assert.equal(prediction.combos[0].stake, 40);
+  const result = calc(picks.map((pick) => ({ ...pick, dev: 4 })), '--mode', 'strict');
+  assert.equal(result.prediction.daily, null);
+  assert.match(result.output, /今日弃盘/);
   assert.equal(requestCount(), 1);
 });
 
-test('备选保留只差收益门槛的评估方向，按组合 EV 选一组', (context) => {
+test('空候选、单腿、否决、过期、无有效证据或无正偏离，不补腿', (context) => {
+  const { calc, picks, requestCount } = fixture(context);
+  const old = beijing(-5 * 86400000).slice(0, 10);
+  const invalid = [{ evidence: [] }, { dev: 0 }, { dev: 25 }, { veto: true },
+    { evidence: [picks[1].evidence[0].replace(/\d{4}-\d{2}-\d{2}/, old)] },
+    { dev: 13, evidence: [picks[1].evidence[0].replace('[官方]', '[媒体]')] }];
+  for (const entries of [[], picks.slice(0, 1), ...invalid.map((update) => [picks[0], { ...picks[1], ...update }])]) {
+    const { output, prediction } = calc(entries);
+    assert.match(output, /今日弃盘/);
+    assert.equal(prediction.daily, null);
+    assert.deepEqual(prediction.combos, []);
+  }
+  assert.equal(calc(picks, '--shrink', '0').prediction.daily, null);
+  assert.equal(requestCount(), 1);
+});
+
+test('B 级按收缩后联合概率排序，非星标，保留原方向和原因', (context) => {
   const { calc, assess, matches } = fixture(context);
   const { output, prediction } = calc([assess(matches[0], 4),
     { ...assess(matches[1], 7), pick: 'd' }, assess(matches[2], 5)], '--fav-min-fair', '0.8');
-  const { fallback } = prediction;
-  assert.match(output, /未过正式单腿门槛/);
-  assert.equal([...output.matchAll(/弃盘备选推荐/g)].length, 1);
-  assert.equal(fallback.basis, 'model-dev');
-  assert.deepEqual(fallback.legDetails.map((leg) => [leg.matchId, leg.pick]), [['2', 'd'], ['1', 'h']]);
-  assert.match(fallback.legDetails[1].rejectReason, /未过/);
-  assert.ok(Math.abs(fallback.ev - (fallback.legDetails.reduce((product, leg) => product * (1 + leg.ev), 1) - 1)) < 1e-12);
-  assert.equal(fallback.stake, 0);
-  assert.equal(fallback.starred, false);
+  const { daily } = prediction;
+  assert.equal([...output.matchAll(/每日推荐：/g)].length, 1);
+  assert.doesNotMatch(output, /今日弃盘/);
+  assert.equal(daily.tier, 'B');
+  assert.deepEqual(daily.legDetails.map((leg) => [leg.matchId, leg.pick]), [['1', 'h'], ['3', 'h']]);
+  assert.match(daily.legDetails[0].rejectReason, /未过/);
+  assert.ok(Math.abs(daily.ev - (daily.legDetails.reduce((product, leg) => product * (1 + leg.ev), 1) - 1)) < 1e-12);
+  assert.equal(daily.stake, 2);
+  assert.equal(daily.starred, false);
+  assert.equal(daily.formalRecommendation, false);
   assert.deepEqual(prediction.combos, []);
 });
 
-test('保留旧版三腿参数，只有评估结果够三条才给备选', (context) => {
+test('B 优于概率更高的弱证据组合；仅剩混合组合时归为 C', (context) => {
+  const { calc, assess, matches } = fixture(context);
+  const legs = matches.map((entry) => assess(entry, 4));
+  legs[2].strength = 'weak';
+  legs[2].risk = '测试风险';
+  assert.equal(calc(legs).prediction.daily.tier, 'B');
+  const { daily } = calc(legs.slice(1)).prediction;
+  assert.equal(daily.tier, 'C');
+  assert.equal(daily.stake, 2);
+  assert.equal(daily.legDetails[1].risk, '测试风险');
+  assert.ok(daily.legDetails.every((leg) => leg.evidence.length));
+});
+
+test('三腿参数仍需三场跨联赛评估', (context) => {
   const { calc, picks, assess, matches } = fixture(context);
-  assert.equal(calc(picks, '--legs', '3').prediction.fallback, null);
+  assert.equal(calc(picks, '--legs', '3').prediction.daily, null);
   const { prediction } = calc([...picks, assess(matches[2], 5)], '--legs', '3');
-  assert.equal(prediction.fallback.legDetails.length, 3);
-  assert.equal(new Set(prediction.fallback.legDetails.map((leg) => leg.leagueId)).size, 3);
-  assert.deepEqual(prediction.combos, []);
+  assert.equal(prediction.daily.legDetails.length, 3);
+  assert.equal(new Set(prediction.daily.legDetails.map((leg) => leg.leagueId)).size, 3);
 });
 
-test('预算挡住全部星标时，优先复核后未变盘的 dev 腿', (context) => {
-  const { calc, picks, matches, market } = fixture(context);
-  const { output, prediction } = calc(picks, '--max-total', '1');
-  assert.match(output, /预算内没有星标组合 → 今日弃盘/);
-  assert.equal(prediction.fallback.basis, 'model-dev');
-  assert.equal(prediction.fallback.stake, 0);
-  assert.deepEqual(prediction.fallback.legDetails.map((leg) => leg.matchId), ['1', '2']);
-  assert.equal(prediction.combos.length, 1);
+test('不足 2 元只展示，预算挡住星标时不超额', (context) => {
+  const { calc, picks } = fixture(context);
+  const { prediction } = calc(picks, '--max-total', '1');
+  assert.equal(prediction.daily.stake, 0);
   assert.equal(prediction.combos[0].starred, false);
-  assert.equal(prediction.fallback.ev, prediction.combos[0].ev);
+  assert.equal(prediction.daily.ev, prediction.combos[0].ev);
+  assert.equal(calc(picks, '--max-total', '2').prediction.daily.stake, 2);
+  assert.equal(calc(picks.map((pick) => ({ ...pick, dev: 4 })), '--bankroll', '1999').prediction.daily.stake, 0);
+});
+
+test('实时变盘剔除 A 级腿，剩余候选重新配对', (context) => {
+  const { calc, picks, matches, market, assess } = fixture(context);
   matches[1].had.d = '4.60';
   market();
-  assert.equal(calc(picks, '--max-total', '1').prediction.fallback, null);
+  const { prediction } = calc([...picks, assess(matches[2], 4)]);
+  assert.equal(prediction.daily.tier, 'B');
+  assert.deepEqual(prediction.daily.legDetails.map((leg) => leg.matchId), ['1', '3']);
+  assert.deepEqual(prediction.combos, []);
 });
 
 test('只用不同联赛且实时明确可串的未开赛评估腿', (context) => {
@@ -131,7 +164,9 @@ test('只用不同联赛且实时明确可串的未开赛评估腿', (context) =
     const changed = structuredClone(matches[1]);
     mutate(changed);
     market([matches[0], changed, matches[2]]);
-    assert.equal(calc(picks, '--max-total', '1').prediction.fallback, null);
+    const { prediction } = calc(picks);
+    assert.equal(prediction.daily, null);
+    assert.deepEqual(prediction.combos, []);
   }
 });
 
@@ -139,7 +174,31 @@ test('实时数据异常时不回退到旧报价，仍保留弃盘快照', (cont
   const { calc, market, picks } = fixture(context);
   market([], { malformed: true });
   const { output, prediction } = calc(picks.map((pick) => ({ ...pick, dev: 4 })));
-  assert.match(output, /弃盘备选实时复核失败/);
-  assert.equal(prediction.fallback, null);
+  assert.match(output, /实时复核失败/);
+  assert.equal(prediction.daily, null);
   assert.deepEqual(prediction.combos, []);
+});
+
+test('分级回测按业务日去重，B/C 不计入正式串关，取消场次不结算', (context) => {
+  const { calc, picks, run, write, date } = fixture(context);
+  calc(picks.map((pick) => ({ ...pick, dev: 4 })));
+  const scores = { 测试001: { score: '1-0' }, 测试002: { score: '2-1' } };
+  const calibrate = () => run('calibrate', '--pred', 'pred.json', '--pred', 'pred.json', '--results', 'results.json');
+  write('results.json', { results: { [date]: scores } });
+  const output = calibrate();
+  assert.match(output, /每日 B：n=1.*命中率 100.00%.*市场基准.*ROI 156.00%/);
+  assert.doesNotMatch(output, /串关层面（快照中的组合/);
+  scores.测试002.cancelled = true;
+  write('results.json', { results: { [date]: scores } });
+  assert.doesNotMatch(calibrate(), /每日 B：/);
+});
+
+test('抓取时只因正式 EV 不可达的场次保留给每日评估', (context) => {
+  const { run, read, date } = fixture(context);
+  for (const mode of ['daily-required', 'strict']) {
+    run('fetch', '--no-history', '--date', date, '--dev-cap', '0.01', '--mode', mode, '--out', 'data.json');
+    const data = read('data.json');
+    assert.equal(data.mode, mode);
+    assert.ok(data.matches.every((entry) => mode === 'strict' ? entry.screen.skip : entry.screen.dailyOnly));
+  }
 });

@@ -12,7 +12,10 @@ SKILL_NAME="$(sed -n 's/^name:[[:space:]]*//p' SKILL.md | tr -d '\r')"
 SKILL_VERSION="$(sed -n 's/^version:[[:space:]]*//p' SKILL.md | tr -d '\r')"
 [[ "$SKILL_NAME" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || fail '无效技能名'
 [[ "$SKILL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '无效版本号'
-ZIP_FILE="$SCRIPT_DIR/$SKILL_NAME-v$SKILL_VERSION.zip"
+OUTPUT_DIR="${1:-$(dirname "$SCRIPT_DIR")}"
+[ -d "$OUTPUT_DIR" ] || fail '输出目录不存在'
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
+ZIP_FILE="$OUTPUT_DIR/$SKILL_NAME-v$SKILL_VERSION.zip"
 
 RUNTIME=(scripts/sporttery_2c1.mjs)
 shopt -s nullglob
@@ -49,6 +52,7 @@ import { readFileSync } from 'node:fs';
 const example = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 assert.ok(Number.isFinite(example.bankroll) && example.bankroll > 0, '示例缺少有效银行库');
 assert.ok(Array.isArray(example.picks) && example.picks.length, '缺少候选示例');
+assert.ok(example.picks.some((pick) => pick.strength === 'weak' && pick.risk?.trim()), '缺少每日弱证据示例');
 for (const pick of example.picks) {
   assert.ok(typeof pick.matchNumStr === 'string' && pick.matchNumStr.trim());
   assert.ok(['had', 'hhad'].includes(pick.pool) && ['h', 'd', 'a'].includes(pick.pick));
@@ -59,7 +63,7 @@ for (const pick of example.picks) {
 }
 NODE
 
-STAGE="$(mktemp -d "$SCRIPT_DIR/.pack-XXXXXX")"
+STAGE="$(mktemp -d "$OUTPUT_DIR/.pack-XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 for item in "${INCLUDES[@]}"; do
   target="$STAGE/$SKILL_NAME/$item"
@@ -100,7 +104,11 @@ else
   fail '无法校验 zip，请安装 unzip、Python 3 或 PowerShell'
 fi
 diff -qr "$STAGE/$SKILL_NAME" "$STAGE/verified/$SKILL_NAME"
-node "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs" >/dev/null
+HELP="$(node "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs")"
+[[ "$HELP" == *'--mode daily-required|strict'* ]] || fail '归档入口缺少推荐模式'
+for doc in SKILL.md README.md; do
+  grep -Fq 'daily-required' "$STAGE/verified/$SKILL_NAME/$doc" || fail "$doc 缺少每日模式说明"
+done
 mv -f "$ARCHIVE" "$ZIP_FILE"
 echo "已生成并校验: $ZIP_FILE"
 echo "技能: $SKILL_NAME v${SKILL_VERSION}｜白名单文件: ${#INCLUDES[@]} 个｜参考文档: ${#REFS[@]} 个｜教训与说明: ${#LESSONS[@]} 个"

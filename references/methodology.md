@@ -69,6 +69,8 @@
 
 ## 五、脚本完整参数参考
 
+`fetch`、`calc` 默认 `--mode daily-required`，显式 `--mode strict` 仅按正式规则筛选。默认保留数学上无法达到正式价格线但仍可评估的场次。每日等级顺序为正式 A、非弱证据 B、含弱证据 C。B/C 不接受逆正路或纯市场补位，按联合概率降序、非同构优先、情景 EV 降序选择；概率乘积采用独立假设，跨联赛不保证独立。每日模式一组；B/C 不按凯利，固定 2 元且不超银行库 0.1% 和预算，不足 2 元只展示。下述 EV 与凯利门槛用于正式组合。
+
 ```text
 scripts/sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history] [--show-skipped]
     [--devig shin|proportional] [--shrink 0.7] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16]
