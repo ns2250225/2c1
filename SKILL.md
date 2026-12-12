@@ -1,6 +1,6 @@
 ---
 name: sporttery-2c1
-version: 1.13.0
+version: 1.13.1
 display_name: 竞彩2串1 · 正EV选彩助手
 display_name_en: Sporttery 2C1 Positive-EV Picker
 when_to_use: '用户提到足彩、竞彩、2串1、二串一、串关、正EV、凯利公式、仓位管理，或想让你推荐今天/明天可买的竞彩比赛组合、输出竞彩分析报告、赛后复盘赛果并校准判断时使用。'

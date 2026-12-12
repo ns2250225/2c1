@@ -393,7 +393,7 @@ function screenMatchFeasibility(m, opts) {
 
   for (const poolKey of ["had", "hhad"]) {
     const pl = m[poolKey];
-    if (!pl || pl.selling === false || pl.allUp === false) continue;
+    if (!pl || pl.selling === false || pl.bettingAllup === false) continue;
     const fair = poolFair(pl, devigMethod);
     if (!fair) continue;
     hasSellablePool = true;
@@ -490,7 +490,11 @@ async function fetchMatches() {
     .map((m) => {
       const meta = new Map((m.poolList ?? []).map((x) => [x.poolCode, x]));
       // 按方向保留价格。注意 hf/df/af 是固定奖金涨跌箭头（1 升 / -1 降 / 0 不变），
-      // 不是单关标记；单关与串关开售状态在 poolList[].single / allUp
+      // 不是单关标记；单关标志在 poolList[].single，串关门槛在 poolList[].bettingAllup
+      // （投注端标志）。poolList[].allUp 是渠道位标志，实测跨 2 个业务日 29 场恒为 0、
+      // 同期 bettingAllup 恒为 1（v1.13.1 修复前用它当门槛 → 全场误标「不可串」，
+      // 无损剪枝后 0 场直接弃盘）；顶层 subMatchList[].bettingAllUp 同样恒为 0，均不可用。
+      // 字段缺失/空串记 null 不当作不可串（与 selling 同口径，门槛只拦显式 false）。
       const pool = (src, code) => {
         if (!src) return null;
         const pm = meta.get(code);
@@ -500,7 +504,11 @@ async function fetchMatches() {
           a: num(src.a),
           goalLine: num(src.goalLine),
           single: pm ? Number(pm.single) === 1 : null,
-          allUp: pm ? Number(pm.allUp) === 1 : null,
+          bettingAllup: pm
+            ? pm.bettingAllup == null || pm.bettingAllup === ""
+              ? null
+              : Number(pm.bettingAllup) === 1
+            : null,
           selling: pm ? pm.poolStatus === "Selling" : null,
           trendH: trend(src.hf),
           trendD: trend(src.df),
@@ -597,8 +605,8 @@ async function fetchMatches() {
       m.hhad?.single ? "让球" : "",
     ].filter(Boolean);
     marks.push(singles.length ? singles.join("+") : "无");
-    if (m.had?.allUp === false) marks.push("胜平负不可串");
-    if (m.hhad?.allUp === false) marks.push("让球不可串");
+    if (m.had?.bettingAllup === false) marks.push("胜平负不可串");
+    if (m.hhad?.bettingAllup === false) marks.push("让球不可串");
     if (m.screen?.skip) {
       marks.push(`⛔跳过(${m.screen.skipReason})`);
     } else {
@@ -1204,7 +1212,7 @@ function runCalc() {
       reject("该玩法当前未开售，弃盘");
       continue;
     }
-    if (pool.allUp === false) {
+    if (pool.bettingAllup === false) {
       reject("该玩法不开售串关（过关），无法进入 2串1，弃盘");
       continue;
     }
