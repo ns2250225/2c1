@@ -1,27 +1,118 @@
-# 方法、赔率与参数
+# 方法论背景、回测依据与脚本参数手册
 
-## 策略与限制
+> 本文件为按需参考文档：日常推荐分析遵循 `SKILL.md` 即可，仅当需要向用户解释规则来由、排查参数或兼容旧格式时读取。
 
-- 默认新闻路径 `news`：只在主项首发后有可比、路径平静的盘口证据时准入；`price` 是提前写定、用不同用途的受信工件验证的模型定价路径，可处理已变盘、首条可比报价之前的事实或没有特定新新闻的模型差值。两者不能混成同一个回测，也不能为出单临时切换。
-- `had` 胜平负，`hhad` 让球后整数比分。让球 −1 的负是客队不败，+1 的胜是主队不败；其余方向须判断净胜球。Shin 或比例去水只提供基准，方向试算为公允概率加 `λ × dev`，不拿它计算正式金额。
-- 现行 4%/8% 单腿 EV、8% 串关情景 EV、18% 公允/命中最低值、5% 单腿凯利门槛、深盘过滤、`dev` 上限、凯利档位、3.5% 总预留和负相关压力都是策略参数，不代表当前验证发现了最优值。旧版 1917 场收盘基准是观察性背景，不是当前售前策略的回测；仓库不附原始数据，不据此放宽门槛。
-- `EV = p × O − 1`；`Kelly = EV / (O − 1)`。仓位按凯利档位再减半，不是严格意义的半凯利。节目输出的最差**测试情景**不等于真实最坏联合结果；跨联赛不消除相关、共同模型误差或高波动。无数据不许把假设填成实测。
-- 早停不是无损。提前随机抽取一部分早停场做盲法深查，记录漏掉的可核实信号、价格仍可执行与否，和初审耗时；不能只数冷门或拿事后新闻证明赛前机会。证据与策略模型统一冻结后，在前滚窗口保留所有方向预测及入选/未入选原因。
+---
 
-## 官方数据与状态
+## 一、抽水结构与长赔防护（1917 场实测依据）
 
-- 竞彩统一接口：`getMatchCalculatorV1.qry`（业务日赛单）、`getFixedBonusV1.qry`（赔率历史）、`getUniformMatchResultV1.qry`（赛果和胜平负价格代理）。`poolList[].bettingAllup` 是串关标志，不用 `allUp` 或顶层 `bettingAllUp`；`hf/df/af` 只表示涨跌。报价查询失败、响应数据有缺失、未返回目标业务日与官方明确无可售场次分别说明。
-- 赛果优先使用官方同业务日及比赛 ID；未提供业务日字段时，可用归档 ID 对照；仅凭星期推断的记录明示来源，不会覆盖冲突身份。盘口代理不等于可执行收盘价或成交。参见 [复盘](review-calibrate.md)。
+用 2026-06~12 竞彩官方收盘固定奖金 + 赛果共 1917 场回测，水位中位数 1.129，**没有任何赔率段等注为正**；但亏损极不均匀：
 
-## 常用参数
+- 固定奖金 < 1.3：等注 ROI −5%
+- 固定奖金 1.8~4：约 −11%
+- 固定奖金 5~7：−24%
+- 固定奖金 ≥ 7：−42%
 
-| 命令 | 关键选项 |
-|---|---|
-| `lessons` | `--compact` 写回执，`--list` 仅查索引；可用 `--dir`、`--receipt` 指定来源 |
-| `fetch` | `--date YYYY-MM-DD`、`--out FILE`、`--no-history`、`--show-skipped`；报价快照不可覆盖 |
-| `calc` | `--data FILE`、`--picks FILE`、`--bankroll N`、`--pred-out FILE`、`--legs 2\|3`、`--max-total N`、`--max-show N`、`--state-dir DIR`、`--model-trust FILE`、`--model-artifact FILE` |
-| `calc` 试算 | `--no-save` / `--show-gap` / `--anti-fav-gate off` 与放宽默认风控参数禁止签发正式建议；旧日期宽限已移除 |
-| `results` | `--date YYYY-MM-DD`、`--out FILE`、`--pred FILE`、`--matches FILE` |
-| `calibrate` | `--results FILE`、可重复使用 `--pred FILE` / `--matches FILE`、`--state-dir DIR`、`--orders FILE` |
+按比例去水会把长赔方向的公允概率高估 2~3pp、把 70%+ 的热门低估 8pp；Shin 法在同一批数据上校准更好，故脚本默认 Shin。由此两条结构规则进脚本：
 
-其余默认参数以命令行用法和 [输入契约](input-contract.md) 为准，正式运行必存策略版本与参数。
+- **长赔防护**：公允概率 < 18% 的方向直接弃盘。EV 铁线要求采信概率 ≥ 1.08/O，折算成绝对 pp 后长赔方向所需偏离最小（旧版回测中"所需偏离最小的方向"100% 是该场最长赔方向）——"哪边容易过线"恰好指向最亏的区域，绝不能据此选方向。
+- **相对偏离上限**：`dev` 不得超过公允概率的 50%。公允 20% 的方向主张 +10pp 等于说市场把概率低估了一半，这种主张几乎不可能由公开信息支撑。
+
+---
+
+## 二、正路通道与逆正路门槛（v1.7.0，1917 场实测依据）
+
+「正路」指胜平负盘的热门方按预期赢球。同一批 1917 场回测显示，旧规则在结构上选不到正路方向——EV 铁线叠加 λ 收缩后，过线所需偏离随公允概率单调上升：
+
+| 方向公允概率 | 实际命中 | 等注 ROI | 过线所需 dev 中位（EV>+8%、λ=0.7） |
+|---|---|---|---|
+| 18%~25% | 23.5% | −9.2% | 8.7pp |
+| 25%~33% | 30.2% | −7.4% | 9.7pp |
+| 42%~50% | 46.2% | −8.6% | 12.6pp |
+| 60%~70% | 63.7% | −9.4% | 15.8pp |
+| 70%~80% | 74.5% | −7.2% | 17.3pp |
+
+`dev≤12pp` 时，1159 个正路方向（热门且公允 ≥50%）**没有一个能过线**；能过线的方向平均命中只有 31%，两腿串起来不到 10%。结果是候选全部落在平局、冷门胜、受让方不败这类反热门方向上，热门一赢全输。而正路本身的定价并不差：公允 ≥60% 的热门 726 场命中 70.4%（公允 70.5%）、等注 ROI −7.7%，不比旧规则实际选中的区域（−9.7%）更亏。
+
+- **正路通道**：胜平负盘、该场热门方（主/客中公允较高者）且公允 ≥60% 的方向，单腿 EV 线为 +4%（`--fav-min-ev`，设为 0.08 即关闭通道）。两条 +4% 的腿串起来整串 EV 仍 >+8%，脚本在组合层面再查一次整串 EV。通道放宽的只是价格门槛，不是证据标准；证据日期之后盘口反向移动 ≥1.5pp（热门在退盘）→ 通道拒收。胜平负未开售的超级热门（通常只开让球 −2 盘）没有正路通道。
+- **正路仓位封顶**：含正路腿的串关仓位不超过 1%（`--fav-stake-cap`），单关参考仓位不超过 2%。短赔下凯利值对概率误差极敏感（固定奖金 1.25 时采信概率差 1pp，凯利值差 5pp）。
+- **逆正路门槛**：本场存在公允 ≥60% 的热门，而提交的方向在热门赢球时必输（胜平负的平 / 冷门胜、让球 ±1 盘的不败方向）——脚本标注〔逆正路〕。热门公允 60%~70% 时「热门不胜」合计 36.3%，70% 以上只有 22.1%。证据必须尚未被定价：最新证据早于开盘（比开盘日早超过 1 天）、证据之后盘口已顺势移动 ≥1.5pp、或无赔率历史可核对 → **拒收，下调 dev 也不能通过**（`--anti-fav-gate off` 可退回仅警告）。
+- **浅盘热门不进通道**：公允 50%~60% 的热门（固定奖金约 1.6~1.85）在回测的两个时段都是命中约 48%、公允约 55%，等注 ROI −20%（样本 433 场，按"警惕"使用），仍按 +8% 铁线执行。
+
+命中率上去不等于有边际：正路基础 ROI 仍是 −7.7%，通道是否兑现由 `calibrate` 的「正路 / 逆正路分组」跟踪，正路组长期跑输就把 `--fav-min-ev` 调回 0.08。
+
+---
+
+## 三、让球盘方向语义（396 场让球 ±1 实测依据）
+
+- 396 场让球 ±1 实测：受让方胜固定奖金中位 3.77、命中 23.5%（单腿易过线却极难配票）；不败方向中位 1.86、命中 47.2%、等注 ROI −7.2%；让球方赢 2 球以上等注 ROI −21.0%（最贵产品）。
+- 不败方向（让球(−1)负 / 让球(+1)胜）等价于胜平负盘的"让球方不胜"，属于结果判断，封顶 16pp（`--nolose-cap`）；超过 12pp 的部分须过盘口走势硬门槛（证据早于开盘 / 盘口已顺势 / 无赔率历史 → 拒收）。
+- 净胜球方向（赢 2 球以上 / 恰赢 1 球，及让球 ±2 盘全部方向）封顶 12pp（`--hhad-cap`），只吃净胜球边际证据。
+
+---
+
+## 四、数据源接口结构
+
+竞彩网官方接口（脚本已封装，带超时与 2 次重试）：
+
+```text
+实时固定奖金  https://webapi.sporttery.cn/gateway/uniform/football/getMatchCalculatorV1.qry?channel=c
+赔率变动历史  https://webapi.sporttery.cn/gateway/uniform/football/getFixedBonusV1.qry?clientCode=3001&matchId=<matchId>
+赛果与收盘价  https://webapi.sporttery.cn/gateway/uniform/football/getUniformMatchResultV1.qry?matchBeginDate=…&matchEndDate=…
+```
+
+- `value.matchInfoList[]` 按 `businessDate`（业务日）分组，`subMatchList[]` 为当日可售场次。
+- `hf/df/af` 是**固定奖金涨跌箭头**（1 升 / −1 降 / 0 不变），**不是单关标记**；单关标志在 `poolList[]` 的 `single`，串关门槛在 `poolList[]` 的 `bettingAllup`（投注端标志，脚本写入 `single`/`bettingAllup`/`selling`）。**不要用 `poolList[].allUp` 当串关门槛**——它是渠道位标志，实测跨 2 个业务日 29 场恒为 0（同期 `bettingAllup` 恒为 1），用它当门槛会把全场误标「不可串」、无损剪枝后 0 场直接弃盘（v1.13.1 修复）；顶层 `subMatchList[].bettingAllUp` 同样恒为 0，也不可用。字段缺失记 null，**正式流程**保持 v1.13.1 仅拦显式 false（与 `selling` 同口径）；**弃盘备选**从实时响应取值，必须明确在售且可串。
+- 赔率变动历史写入数据文件的 `history`，是判断"证据是否已被定价"的客观依据。
+
+---
+
+## 五、脚本完整参数参考
+
+```text
+scripts/sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history] [--show-skipped]
+    [--devig shin|proportional] [--shrink 0.7] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16]
+    [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-ev 0.08] [--fav-min-ev 0.04] [--fav-min-fair 0.6]
+    抓取业务日可售赛事总览 + 无损结构/数学剪枝 + 逐场赔率变动历史（盘口走势表），写 sporttery-matches-<date>.json
+
+scripts/sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N
+    [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional]
+    [--dev-cap 20] [--dev-rel-cap 0.5] [--hhad-cap 12] [--nolose-cap 16] [--min-fair 0.18] [--dev-ladder 8,12,16]
+    [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE]
+    [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]
+    [--receipt FILE] [--lessons-dir DIR]
+    先校验教训读取回执（没读过 / 超 4 小时 / 教训有变动 → 报错退出），再评估候选 + 生成跨联赛 2串1 组合，
+    输出「教训对照」（按合格候选特征匹配有效教训），自动累积写预测快照 sporttery-predictions-<businessDate>.json
+
+scripts/sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]
+    抓取业务日官方赛果 + 收盘固定奖金，累积写入 sporttery-results.json（--date 缺省为昨天）
+
+scripts/sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE
+    计算 Brier / 命中数对比 / 经验最优 λ / CLV / 盘口走势分组 / 校准分桶 / 偏离分组 / 分池 ROI / 正路·逆正路分组 / 串关实际命中率
+
+scripts/sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FILE]
+    输出 lessons/ 目录下的经验教训（推荐分析用 --compact 读有效行动清单省 token；复盘写新教训用默认全文；--list 只列清单）
+    --compact 与全文模式读完后写读取回执 ./sporttery-lessons-read.json（--list 不写）
+```
+
+### 关键参数说明
+
+- `--shrink`：采信系数 λ（默认 0.7；1 = 关闭收缩；调低更保守）。
+- `--devig`：去水方法（默认 `shin`，可选 `proportional`）。
+- `--dev-cap`：偏离硬上限（默认 20pp）。
+- `--dev-rel-cap`：相对偏离上限（默认 0.5，即 `dev ≤ 公允概率 × 50%`）。
+- `--min-fair`：长赔防护的公允概率下限（默认 0.18；0 = 关闭）。
+- `--hhad-cap`：让球盘净胜球方向 dev 上限（默认 12pp；也兼容旧档位名 `medium`→12）。
+- `--nolose-cap`：让球 ±1 盘不败方向 dev 上限（默认 16pp；设为 12 即与净胜球方向同封顶）。
+- `--dev-ladder`：旧 `claim` 档位固定偏离映射表（`weak,medium,strong`，默认 `8,12,16`，仅兼容用）。
+- `--fav-min-ev` / `--fav-min-fair` / `--fav-stake-cap`：正路通道单腿 EV 线（默认 0.04，设 0.08 关闭）、热门公允下限（默认 0.6）、含正路腿串关仓位上限（默认 1%）。
+- `--anti-fav-gate`：逆正路硬门槛开关（默认 `on`；`off` 退回仅警告）。
+- `--open-grace-days`：证据时效宽限天数（默认 1；0 = 早于开盘日即视为已定价）。
+- `--min-hit`：串关命中率下限（默认 0.18）。
+- `--max-show` / `--max-total`：组合展示条数上限（默认 8）/ 总投入上限（元，按串关凯利贪心保留）。
+- `--show-gap`：输出方向缺口表（仅事后诊断，严禁据此填 dev 或选方向）。
+- `--show-skipped`：（fetch）展示被无损剪枝跳过场次的盘口走势。
+- `--receipt`：（lessons / calc / fetch）教训读取回执路径（默认 `./sporttery-lessons-read.json`；`lessons` 与 `calc` 不在同一目录运行时两边传同一路径）。
+- `--lessons-dir`：（calc）校验回执与匹配「教训对照」所用的教训目录（默认技能目录下的 `lessons/`；`lessons` 子命令对应的是 `--dir`）。
+
+**调参红线**：参数最终取值由 `calibrate` 累计数据决定——不要为了多出单而放宽 `--min-fair`、`--dev-rel-cap`、`--nolose-cap`、`--shrink`，或把 `--fav-min-ev` 调到 0.04 以下、关闭 `--anti-fav-gate`。picks 主格式为 `dev`（pp 数值）；旧 `claim`/`prob` 仅兼容并输出弃用警告。

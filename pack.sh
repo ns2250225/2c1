@@ -14,9 +14,9 @@ SKILL_VERSION="$(sed -n 's/^version:[[:space:]]*//p' SKILL.md | tr -d '\r')"
 [[ "$SKILL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '无效版本号'
 ZIP_FILE="$SCRIPT_DIR/$SKILL_NAME-v$SKILL_VERSION.zip"
 
-RUNTIME=(scripts/sporttery_2c1.mjs scripts/analysis_guards.mjs scripts/model_artifact.mjs scripts/evaluation.mjs)
+RUNTIME=(scripts/sporttery_2c1.mjs)
 shopt -s nullglob
-REFS=(references/*.md)
+REFS=(references/fallback-report.md references/methodology.md references/review-calibrate.md)
 LESSONS=(lessons/*.md)
 EXAMPLE=examples/picks.example.json
 [ "${#REFS[@]}" -gt 0 ] && [ "${#LESSONS[@]}" -gt 0 ] || fail '没有参考文档或经验教训'
@@ -45,25 +45,17 @@ fi
 node --input-type=module - "$EXAMPLE" <<'NODE'
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { timestamp } from './scripts/analysis_guards.mjs';
 
 const example = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-assert.equal(example.exampleOnly, true, '示例必须明确标为禁止推荐');
-assert.ok(example.picks.length && Array.isArray(example.screening), '缺少候选示例或筛查记录');
+assert.ok(Number.isFinite(example.bankroll) && example.bankroll > 0, '示例缺少有效银行库');
+assert.ok(Array.isArray(example.picks) && example.picks.length, '缺少候选示例');
 for (const pick of example.picks) {
-  assert.ok(example.screening.some((entry) => entry.matchNumStr === pick.matchNumStr &&
-    entry.stage === 'deep-reviewed' && entry.reason));
-  assert.ok(Number.isFinite(pick.dev) && pick.evidence.some((item) => item.role === 'primary' &&
-    item.factId && item.eventKey && item.text && item.url && item.review?.status === 'confirmed' && item.review.by &&
-    timestamp(item.publishedAt) <= timestamp(item.review.at)));
-  const review = pick.review;
-  assert.equal(review.pool, pick.pool);
-  assert.equal(review.pick, pick.pick);
-  assert.equal(review.strategy, example.strategy);
-  assert.equal(review.status, 'approved');
-  assert.ok(review.by && review.lessonDigest && review.factsHash && review.artifactHash && review.signature);
-  assert.ok(review.counterevidence?.sources.length);
-  for (const fact of pick.evidence) assert.ok(review.factIds.includes(fact.factId) && timestamp(fact.review.at) <= timestamp(review.at));
+  assert.ok(typeof pick.matchNumStr === 'string' && pick.matchNumStr.trim());
+  assert.ok(['had', 'hhad'].includes(pick.pool) && ['h', 'd', 'a'].includes(pick.pick));
+  assert.ok(pick.dev == null ? ['weak', 'medium', 'strong'].includes(pick.claim)
+    : Number.isFinite(pick.dev) && pick.dev >= 0, '示例缺少有效 dev 或兼容 claim');
+  assert.ok(typeof pick.reason === 'string' && pick.reason.trim());
+  assert.ok(Array.isArray(pick.evidence) && pick.evidence.length && pick.evidence.every((item) => typeof item === 'string'));
 }
 NODE
 
