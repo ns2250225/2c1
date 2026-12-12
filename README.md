@@ -173,13 +173,13 @@ git clone https://github.com/ns2250225/2c1.git ~/.agents/skills/sporttery-2c1
 git clone https://github.com/ns2250225/2c1.git ~/.claude/skills/sporttery-2c1
 ```
 
-也可以用打包好的 zip 安装（不需要 git）：在仓库根目录运行打包脚本，把生成的 zip 解压到上面的 skills 目录即可。
+也可以用本地生成的 ZIP 安装：在仓库根目录运行打包脚本，把生成的 ZIP 解压到上面的 skills 目录即可。
 
 ```bash
 bash pack.sh        # 生成 sporttery-2c1-v1.15.2.zip
 ```
 
-打包需要 Node.js 18+，并支持 `zip`、Python 3 或 PowerShell。`pack.sh` 从 `SKILL.md` 读取技能名和版本号，先检查文档引用、README 版本、脚本语法、教训标签和示例格式，并运行离线回归。归档只包含单入口脚本、技能文档、示例和教训，不包含测试、旧 ZIP、模型文件或本地分析数据；解压后会核对内容并试运行入口。正式发布的版本 ZIP 随 GitHub 提交保留。
+打包需要 Node.js 18+，并支持 `zip`、Python 3 或 PowerShell。`pack.sh` 从 `SKILL.md` 读取技能名和版本号，先检查文档引用、README 版本、脚本语法、教训标签和示例格式，并运行离线回归。归档只包含单入口脚本、技能文档、示例和教训，不包含测试、旧 ZIP、模型文件或本地分析数据；解压后会核对内容并试运行入口。ZIP 只在本地生成，由 `.gitignore` 忽略，不提交到仓库。
 
 对 AI 说「银行库 4000，按 sporttery-2c1 分析今天的竞彩」即可触发。
 
