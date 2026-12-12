@@ -14,7 +14,7 @@ SKILL_VERSION="$(sed -n 's/^version:[[:space:]]*//p' SKILL.md | tr -d '\r')"
 [[ "$SKILL_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '无效版本号'
 ZIP_FILE="$SCRIPT_DIR/$SKILL_NAME-v$SKILL_VERSION.zip"
 
-RUNTIME=(scripts/sporttery_2c1.mjs scripts/analysis_guards.mjs)
+RUNTIME=(scripts/sporttery_2c1.mjs scripts/analysis_guards.mjs scripts/model_artifact.mjs scripts/evaluation.mjs)
 shopt -s nullglob
 REFS=(references/*.md)
 LESSONS=(lessons/*.md)
@@ -30,6 +30,9 @@ done
 grep -Fq "| v$SKILL_VERSION |" README.md && grep -Fq "$SKILL_NAME-v$SKILL_VERSION.zip" README.md \
   || fail 'README 的版本历史或安装包名未同步'
 for script in "${RUNTIME[@]}"; do node --check "$script"; done
+TESTS=(tests/*.test.mjs)
+[ "${#TESTS[@]}" -gt 0 ] || fail '没有回归测试'
+node --test "${TESTS[@]}"
 LESSON_LIST="$(node "${RUNTIME[0]}" lessons --list)"
 if grep -q '未识别的标签' <<<"$LESSON_LIST"; then
   grep '未识别的标签' <<<"$LESSON_LIST" >&2
@@ -51,17 +54,16 @@ for (const pick of example.picks) {
   assert.ok(example.screening.some((entry) => entry.matchNumStr === pick.matchNumStr &&
     entry.stage === 'deep-reviewed' && entry.reason));
   assert.ok(Number.isFinite(pick.dev) && pick.evidence.some((item) => item.role === 'primary' &&
-    item.factId && item.text && item.url && item.review?.status === 'confirmed' && item.review.by &&
+    item.factId && item.eventKey && item.text && item.url && item.review?.status === 'confirmed' && item.review.by &&
     timestamp(item.publishedAt) <= timestamp(item.review.at)));
-  const reference = pick.reference;
-  assert.equal(reference.usesTargetOdds, false);
-  assert.equal(reference.pool, pick.pool);
-  assert.equal(reference.pick, pick.pick);
-  assert.equal(reference.calibration.method, 'rolling-oos');
-  assert.equal(reference.review.status, 'confirmed');
-  assert.ok(reference.review.by && timestamp(reference.observedAt) <= timestamp(reference.review.at));
-  assert.ok(timestamp(reference.calibration.evaluatedThrough) < timestamp(reference.observedAt));
-  assert.ok(reference.lowerBound > 0 && reference.lowerBound <= reference.probability && reference.probability < 1);
+  const review = pick.review;
+  assert.equal(review.pool, pick.pool);
+  assert.equal(review.pick, pick.pick);
+  assert.equal(review.strategy, example.strategy);
+  assert.equal(review.status, 'approved');
+  assert.ok(review.by && review.lessonDigest && review.factsHash && review.artifactHash && review.signature);
+  assert.ok(review.counterevidence?.sources.length);
+  for (const fact of pick.evidence) assert.ok(review.factIds.includes(fact.factId) && timestamp(fact.review.at) <= timestamp(review.at));
 }
 NODE
 
@@ -73,6 +75,7 @@ for item in "${INCLUDES[@]}"; do
   COPYFILE_DISABLE=1 cp "$item" "$target"
 done
 ARCHIVE="$STAGE/archive.zip"
+node "$STAGE/$SKILL_NAME/scripts/sporttery_2c1.mjs" >/dev/null
 
 to_win_path() {
   if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"
@@ -94,16 +97,18 @@ fi
 
 if command -v unzip >/dev/null 2>&1; then
   unzip -tq "$ARCHIVE" >/dev/null
-  unzip -Z1 "$ARCHIVE"
+  unzip -q "$ARCHIVE" -d "$STAGE/verified"
 elif command -v python3 >/dev/null 2>&1; then
   python3 -m zipfile -t "$ARCHIVE"
-  python3 -m zipfile -l "$ARCHIVE"
+  python3 -m zipfile -e "$ARCHIVE" "$STAGE/verified"
 elif command -v powershell.exe >/dev/null 2>&1; then
   ZIP_WIN="$(to_win_path "$ARCHIVE")" STAGE_WIN="$(to_win_path "$STAGE")" \
     powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:ZIP_WIN -DestinationPath (Join-Path $env:STAGE_WIN "verified")'
 else
   fail '无法校验 zip，请安装 unzip、Python 3 或 PowerShell'
 fi
+diff -qr "$STAGE/$SKILL_NAME" "$STAGE/verified/$SKILL_NAME"
+node "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs" >/dev/null
 mv -f "$ARCHIVE" "$ZIP_FILE"
 echo "已生成并校验: $ZIP_FILE"
 echo "技能: $SKILL_NAME v${SKILL_VERSION}｜白名单文件: ${#INCLUDES[@]} 个｜参考文档: ${#REFS[@]} 个｜教训与说明: ${#LESSONS[@]} 个"

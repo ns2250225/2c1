@@ -1,10 +1,11 @@
 {
   "exampleOnly": true,
+  "strategy": "news",
   "bankroll": 4000,
   "legs": 2,
   "screening": [
-    { "matchNumStr": "周六001", "stage": "deep-reviewed", "reason": "示例：核对赛程、近况、阵容和反面证据" },
-    { "matchNumStr": "周六002", "stage": "heuristic-stop", "reason": "示例：未找到可核验的赛前增量，早停不保证无机会" }
+    { "matchNumStr": "周六001", "matchId": 123456, "stage": "deep-reviewed", "reason": "示例：核对赛程、近况、阵容和反面证据" },
+    { "matchNumStr": "周六002", "matchId": 123457, "stage": "heuristic-stop", "reason": "示例：未找到可核验的赛前增量，早停不保证无机会" }
   ],
   "picks": [
     {
@@ -16,6 +17,7 @@
       "evidence": [
         {
           "factId": "fixture-123456-home-suspension",
+          "eventKey": "fixture-123456-home-player-ban",
           "matchId": 123456,
           "src": "official",
           "role": "primary",
@@ -25,26 +27,23 @@
           "review": { "status": "confirmed", "by": "示例复核员", "at": "2026-12-12T12:10:00+08:00" }
         }
       ],
-      "reference": {
-        "modelId": "example-goals-v1",
-        "usesTargetOdds": false,
+      "review": {
+        "status": "approved",
+        "by": "example-reviewer",
+        "at": "2026-12-12T12:20:00+08:00",
         "matchId": 123456,
         "pool": "hhad",
         "pick": "a",
         "goalLine": -1,
-        "url": "https://model.example/forecast/123456",
-        "observedAt": "2026-12-12T12:15:00+08:00",
-        "review": { "status": "confirmed", "by": "示例模型复核员", "at": "2026-12-12T12:20:00+08:00" },
-        "probability": 0.62,
-        "lowerBound": 0.57,
-        "calibration": {
-          "method": "rolling-oos",
-          "sampleSize": 240,
-          "evaluatedThrough": "2026-12-10T23:00:00+08:00",
-          "brier": 0.18,
-          "benchmarkBrier": 0.19,
-          "url": "https://model.example/evaluations/v1"
-        }
+        "strategy": "news",
+        "devPp": 8,
+        "reason": "虚构示例：让球 -1 的客队不败信号；对手阵容不整仍有不确定性。",
+        "lessonDigest": "示例，替换为有效回执",
+        "factIds": ["fixture-123456-home-suspension"],
+        "factsHash": "示例，使用 evidenceHash 计算",
+        "artifactHash": "示例，使用工件 SHA-256",
+        "counterevidence": { "status": "resolved", "reason": "示例：已核对另一路阵容报道", "sources": ["https://club.example/counter"] },
+        "signature": "示例，不是有效签名"
       }
     }
   ]

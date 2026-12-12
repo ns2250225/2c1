@@ -1,5 +1,8 @@
+import { createHash, createPublicKey, verify } from 'node:crypto';
+
 export const SNAPSHOT_TTL_MS = 5 * 60_000;
 export const STRESS_RHO = 0.10;
+export const STRESS_SCENARIOS = [0, STRESS_RHO, 0.20];
 
 const SOURCES = new Set(['official', 'media', 'data']);
 const STAGES = new Set(['deep-reviewed', 'heuristic-stop', 'unknown']);
@@ -60,27 +63,42 @@ export function evidenceFact(evidence, matchId, cutoffMs, kickoffMs) {
   const date = validDate(evidence.publishedAt) ? evidence.publishedAt : null;
   const earliestMs = date ? Date.parse(`${date}T00:00:00+08:00`) : publishedMs;
   if (!(earliestMs <= checkedMs && earliestMs < kickoffMs)) return null;
-  return { ...evidence, text: evidence.text.trim(), publishedMs: date ? null : publishedMs, urlKey: source.key };
+  const textKey = evidence.text.normalize('NFKC').toLowerCase().replace(/https?:\/\/\S+/gi, '').replace(/[^\p{L}\p{N}]/gu, '');
+  const eventKey = typeof evidence.eventKey === 'string' && IDENTIFIER.test(evidence.eventKey) ? evidence.eventKey : null;
+  return { ...evidence, text: evidence.text.trim(), publishedMs: date ? null : publishedMs, urlKey: source.key, textKey, eventKey };
 }
 
-export function independentEstimate(reference, { matchId, pool, pick, goalLine, cutoffMs, kickoffMs }) {
-  const calibration = reference?.calibration;
-  const observedMs = timestamp(reference?.observedAt);
-  const evaluatedMs = timestamp(calibration?.evaluatedThrough);
-  const reviewedMs = timestamp(reference?.review?.at);
-  if (!reference || !IDENTIFIER.test(reference.modelId ?? '') || !matchId ||
-      String(reference.matchId) !== String(matchId) || reference.pool !== pool || reference.pick !== pick ||
-      (pool === 'hhad' && (!Number.isInteger(goalLine) || reference.goalLine !== goalLine)) ||
-      reference.usesTargetOdds !== false || !sourceUrl(reference.url) || !sourceUrl(calibration?.url) ||
-      !(evaluatedMs < observedMs && observedMs <= reviewedMs && reviewedMs <= cutoffMs &&
-        observedMs < kickoffMs && cutoffMs - observedMs <= REFERENCE_MAX_AGE_MS) ||
-      reference.review?.status !== 'confirmed' || typeof reference.review.by !== 'string' || !reference.review.by.trim() ||
-      calibration?.method !== 'rolling-oos' || !Number.isInteger(calibration.sampleSize) || calibration.sampleSize < 100 ||
-      !Number.isFinite(calibration.brier) || !Number.isFinite(calibration.benchmarkBrier) ||
-      !(calibration.brier >= 0 && calibration.brier <= calibration.benchmarkBrier && calibration.benchmarkBrier <= 1) ||
-      !Number.isFinite(reference.probability) || !Number.isFinite(reference.lowerBound) ||
-      !(reference.lowerBound > 0 && reference.lowerBound <= reference.probability && reference.probability < 1)) return null;
-  return reference;
+export function canonicalJson(value) {
+  if (value == null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+}
+
+export function evidenceHash(evidence) {
+  return createHash('sha256').update(canonicalJson(evidence ?? [])).digest('hex');
+}
+
+export function validReview(review, { reviewers, strategy, cutoffMs, sinceMs, lessonDigest, matchId, pool, pick, goalLine, facts, factsHash, artifactHash, devPp, reason }) {
+  const at = timestamp(review?.at);
+  const coverage = review?.counterevidence;
+  if (!(review?.status === 'approved' && reviewers?.has(review.by) && typeof review.signature === 'string' &&
+    sinceMs <= at && at <= cutoffMs && cutoffMs - at <= REFERENCE_MAX_AGE_MS &&
+    String(review.matchId) === String(matchId) && review.pool === pool && review.pick === pick &&
+    review.strategy === strategy && review.factsHash === factsHash && review.artifactHash === artifactHash &&
+    typeof review.devPp === 'number' && Math.abs(review.devPp - devPp) < 1e-9 && review.reason === reason &&
+    (review.goalLine ?? null) === goalLine && review.lessonDigest === lessonDigest && typeof lessonDigest === 'string' &&
+    ['checked-none', 'resolved'].includes(coverage?.status) && typeof coverage?.reason === 'string' && coverage.reason.trim() &&
+    Array.isArray(coverage.sources) && coverage.sources.length && coverage.sources.every(sourceUrl) &&
+    Array.isArray(review.factIds) && review.factIds.length === facts.length &&
+    facts.every((fact) => review.factIds.includes(fact.factId)) &&
+    (strategy !== 'price' || review.market?.status === 'reviewed' && typeof review.market.reason === 'string' && review.market.reason.trim()))) return false;
+  try {
+    const { signature, ...payload } = review;
+    const key = createPublicKey(reviewers.get(review.by));
+    return key.asymmetricKeyType === 'ed25519' && verify(null, Buffer.from(canonicalJson(payload)), key, Buffer.from(signature, 'base64'));
+  } catch {
+    return false;
+  }
 }
 
 export function selectionScreen(input, matches) {
@@ -92,18 +110,52 @@ export function selectionScreen(input, matches) {
   }
   return matches.map((match) => {
     const entry = known.get(match.matchNumStr);
-    const valid = STAGES.has(entry?.stage) && typeof entry.reason === 'string' && entry.reason.trim();
+    const valid = STAGES.has(entry?.stage) && typeof entry.reason === 'string' && entry.reason.trim() &&
+      String(entry.matchId ?? match.matchId) === String(match.matchId);
     const stage = match.screen?.skip ? 'structural-skip' : valid ? entry.stage : 'unknown';
     const reason = match.screen?.skip ? match.screen.skipReason : valid ? entry.reason.trim() : '未记录或重复记录筛查';
-    return { matchNumStr: match.matchNumStr, matchId: match.matchId ?? null, stage, reason };
+    return { matchNumStr: match.matchNumStr, matchId: match.matchId ?? null, stage, reason,
+      kickoffAt: match.matchDate && match.matchTime ? `${match.matchDate}T${match.matchTime.length === 5 ? `${match.matchTime}:00` : match.matchTime}+08:00` : null };
   });
 }
 
-export function stressJoint(probabilities) {
+export function stressJoint(probabilities, rho = STRESS_RHO) {
   const independent = probabilities.reduce((product, value) => product * value, 1);
   const deviations = probabilities.map((value) => Math.sqrt(value * (1 - value)));
   const pairStress = deviations.reduce((total, value, index) => total +
     deviations.slice(index + 1).reduce((sum, other) => sum + value * other, 0), 0);
   const floor = Math.max(0, 1 - probabilities.reduce((sum, value) => sum + 1 - value, 0));
-  return { independent, stressed: Math.max(floor, independent - STRESS_RHO * pairStress) };
+  return { independent, stressed: Math.max(floor, independent - rho * pairStress) };
+}
+
+export function horizonOf(kickoffMs, observedMs) {
+  const lead = (kickoffMs - observedMs) / 60_000;
+  return Number.isFinite(lead) && lead > 0 ? (lead <= 90 ? 't90m' : lead <= 360 ? 't6h' : 'early') : null;
+}
+
+export function selectPortfolio(combos, bankroll, budget, limit = 2) {
+  if (limit <= 0) return [];
+  const ranked = combos.filter((combo) => combo.stake <= budget).map((combo) => {
+    const fraction = combo.stake / bankroll;
+    return { combo, growth: combo.P * Math.log1p((combo.O - 1) * fraction) + (1 - combo.P) * Math.log1p(-fraction),
+      ids: new Set(combo.legsSel.map((leg) => String(leg.match.matchId))) };
+  }).filter((entry) => entry.growth > 0).sort((left, right) => right.growth - left.growth);
+  if (!ranked.length) return [];
+  let best = [ranked[0].combo];
+  if (limit === 1) return best;
+  let bestScore = ranked[0].growth;
+  for (let first = 0; first + 1 < ranked.length; first++) {
+    const left = ranked[first];
+    if (left.growth + ranked[first + 1].growth <= bestScore) break;
+    for (let second = first + 1; second < ranked.length; second++) {
+      const right = ranked[second];
+      const score = left.growth + right.growth;
+      if (score <= bestScore) break;
+      if (left.combo.stake + right.combo.stake > budget || [...right.ids].some((id) => left.ids.has(id))) continue;
+      best = [left.combo, right.combo];
+      bestScore = score;
+      break;
+    }
+  }
+  return best;
 }
