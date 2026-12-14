@@ -161,15 +161,22 @@ AI **不贴档位标签、不受 evidence 条数门槛约束**：综合该场所
 
 ---
 
-### 国际赛模型锚（v1.17.0，结合 [Match_Prediction](https://github.com/Luis-ntonio/Match_Prediction) 项目）
+### 模型锚：国际赛 ML + 俱乐部泊松（v1.17.0 / v1.19.0，结合 Match_Prediction 与 football-analysis 两个项目）
 
-对接国家队 1X2 概率 + 期望进球模型（数据集 martj42 男子国家队 A 级赛 2002 至今，CC0 许可）。**只对国家队场次生效**——俱乐部赛事日零行为变化，一周大多数日子这个模块处于休眠状态。三个用法（模型大概率不比市场准——上游 FINDINGS 自述"庄家收盘赔率是最强预测器"，因此全部受限使用）：
+模型锚已覆盖两类赛事（同一份报告、同一套 `model://` 证据机制、同一个 +4pp 保守上限）：
 
-1. **分歧筛查**：模型概率 vs 市场公允差 ≥8pp 的场次标 `★分歧`，值得优先深查——模型不知道征召/伤停/大名单，分歧常由阵容新闻解释（模型指出"哪里值得查"，检索解释"为什么"）。分歧本身不是 evidence，不能直接填 dev。
-2. **净胜球定量参考**：期望进球 → 独立泊松网格 → 主赢 2+/恰赢 1、实际让球线覆盖概率，给"净胜球边际"类证据补定量锚（粗粒度参考，不改 12pp/16pp 封顶）。
-3. **受限 `[数据]` 类证据**：每场一条规范证据行（`model://` 引用），引用必须**逐字复制**，calc 做字节级校验 + 数据新鲜度/置信度检查；**模型锚单独最多支撑 dev +4pp——够不到 +8% 铁线，任何一票永远不可能只靠模型出票**，更高偏离必须有真实 URL 证据作主项。
+| 锚 | 覆盖 | 模型 |
+|---|---|---|
+| **国际赛 ML 锚**（⚑国际赛） | 国家队 A 级赛 | [Match_Prediction](https://github.com/Luis-ntonio/Match_Prediction) 1X2 概率 + 期望进球（CC0，模型文件随技能内置） |
+| **俱乐部泊松锚** | 英超/西甲/意甲/德甲/法甲/荷甲/葡超/日职/韩K联/巴甲/挪超/瑞超（含状态）+ 英冠/美职联/芬超/欧冠/资格赛（纯基准） | λ = 联赛攻防基准 × 状态指数 × 主场系数 → 泊松网格（公式改编自 [football-analysis](https://github.com/MattCheng23/football-analysis) MIT 代码；基准/xG 数据运行时引用其内容材料并署名，不入库） |
 
-是否真有增益由数据回答：`calibrate` 的「模型锚分组」跟踪含锚候选 vs 其余的命中/ROI 与方向 Brier（模型 vs 市场公允 vs 采信），长期跑输就收紧或停用。本仓库默认**降级模式**（不跑上游 MCMC 训练，模型质量下降并全程显式标注；升级步骤见 model-guide.md 可选章节）。环境搭建（一次性约 10 分钟，无训练）、数据刷新与已知局限见 [references/model-guide.md](references/model-guide.md)。
+三个用法（两个上游都自述"庄家收盘赔率是最强预测器"——模型大概率不比市场准，因此全部受限使用）：
+
+1. **分歧筛查**：模型概率 vs 市场公允差 ≥8pp 的场次标 `★分歧`，值得优先深查——模型不知道征召/伤停/大名单/轮换，分歧常由阵容新闻解释（模型指出"哪里值得查"，检索解释"为什么"）。分歧本身不是 evidence，不能直接填 dev。
+2. **净胜球/大小球定量参考**：泊松网格给出主赢 2+/恰赢 1、实际让球线覆盖、比分 TOP3，给"净胜球边际"类证据补定量锚（粗粒度参考，不改 12pp/16pp 封顶）。
+3. **受限 `[数据]` 类证据**：每场一条规范证据行（`model://` 引用），引用必须**逐字复制**，calc 做字节级校验 + 数据新鲜度/置信度检查；**模型锚单独最多支撑 dev +4pp——够不到 +8% 铁线，任何一票永远不可能只靠模型出票**，更高偏离必须有真实 URL 证据作主项。俱乐部泊松锚只有「基准 JSON + 双方状态齐全」的才能作 evidence，纯基准/近似参数为低置信（仅研究参考）。
+
+状态时效收缩（v1.19.0 新设计）：xG 快照越旧状态权重越线性衰减（≤30 天全额 → 120 天停用），证据行标注收缩系数——过期状态是噪声不是边际，权重必须随证据时效衰减。是否真有增益由数据回答：`calibrate` 的「模型锚分组」跟踪含锚候选 vs 其余的命中/ROI 与方向 Brier，长期跑输就收紧或停用。ML 锚默认降级模式（不跑上游 MCMC 训练，全程显式标注；升级见 model-guide.md 可选章节）。环境搭建（一次性约 10 分钟，无训练）、数据刷新与已知局限见 [references/model-guide.md](references/model-guide.md)。
 
 ---
 
@@ -186,7 +193,7 @@ git clone https://github.com/ns2250225/2c1.git ~/.claude/skills/sporttery-2c1
 也可以用本地生成的 ZIP 安装：在仓库根目录运行打包脚本，把生成的 ZIP 解压到上面的 skills 目录即可。
 
 ```bash
-bash pack.sh        # 默认在项目上级目录生成 sporttery-2c1-v1.18.0.zip
+bash pack.sh        # 默认在项目上级目录生成 sporttery-2c1-v1.19.0.zip
 ```
 
 打包需要 Node.js 18+，并支持 `zip`、Python 3 或 PowerShell。`pack.sh` 从 `SKILL.md` 读取技能名和版本号，先检查文档引用、README 版本、脚本语法（入口 mjs、模型桥接 py、映射表 JSON）、教训标签和示例格式，并运行离线回归。归档包含入口脚本、模型锚桥接与映射表、**内置模型快照（`scripts/model/vendor/`，Match_Prediction 推理子集，CC0）**、技能文档、示例和教训；不包含测试、旧 ZIP、本地 venv 或分析数据；解压后会核对内容（含 vendor 文件逐个校验）并试运行入口。ZIP 只在本地生成，由 `.gitignore` 忽略，不提交到仓库。**模型锚开箱只需装一次 Python 推理依赖**（约 10 分钟、无训练，见 model-guide.md；模型文件已随包内置），不装则技能行为与旧版完全一致。
@@ -380,10 +387,12 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 │   └── fallback-report.md        # API/搜索不可用时的降级报告模板
 ├── scripts/
 │   ├── sporttery_2c1.mjs         # fetch / model / calc / results / calibrate / lessons 工具（无依赖，Node 18+）
-│   └── model/                    # 国际赛模型锚（v1.17.0+）
-│       ├── intl_bridge.py        # Match_Prediction 桥接（队名映射校验 / 分歧 / 净胜球参考 / 规范证据行）
-│       ├── teams_zh2en.json      # 竞彩中文队名 → 数据集英文队名映射（213 条）
-│       ├── leagues_zh2en.json    # 国际赛联赛白名单 → 锦标层级 + 中立场默认（20 条）
+│   └── model/                    # 模型锚（v1.17.0+：国际赛 ML + 俱乐部泊松）
+│       ├── intl_bridge.py        # 桥接调度（kind 路由 / 队名映射校验 / 分歧 / 净胜球参考 / 规范证据行）
+│       ├── club_poisson.py       # 俱乐部泊松锚（λ 公式改编自 football-analysis MIT 代码，含署名）
+│       ├── teams_zh2en.json      # 国家队中文名 → 数据集英文名映射（213 条）
+│       ├── clubs_zh2en.json      # 俱乐部中文名 → xG 基准英文名映射（12 联赛 216 队 + 别名）
+│       ├── leagues_zh2en.json    # 联赛白名单（intl: 锦标层级+中立场；club: 攻防/xG 基准键）
 │       └── vendor/               # 内置模型快照（v1.18.0，Match_Prediction 推理子集，CC0）
 │           ├── src/ models/ data/processed/   # 上游推理代码 + 校准模型 + 赛果 parquet
 │           ├── LICENSE           # 上游 CC0 许可证
@@ -406,6 +415,7 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 
 | 版本 | 日期 | 主要变更 |
 |------|------|----------|
+| v1.19.0 | 2026-12-14 | **新增俱乐部泊松锚（结合 [football-analysis](https://github.com/MattCheng23/football-analysis) 项目）**：模型锚从"仅国际赛"扩展到俱乐部白名单联赛。① λ 公式与联赛参数改编自其 MIT 代码 `poisson_predict.py`（V10.36，含署名）：λ = 联赛攻防基准 × 状态指数(60% 吸收阻尼+限幅) × 主场系数 → 独立泊松网格 → 1X2/净胜球/让球线覆盖/比分 TOP3；② 状态数据取自其「联赛xG基准」每队主/客场场均进失（12 联赛 216 队，`clubs_zh2en.json` 全量映射+别名，216/216 校验通过）；③ **许可合规**：基准/xG JSON 为上游内容材料（保留所有权利）——只做运行时抓取（直连→镜像）+ 本地缓存 + 报告内署名，**不入库不分发**；④ **状态时效收缩**（本仓库新设计，与 λ 收缩同哲学）：xG 快照越旧状态权重越线性衰减（≤30 天全额→120 天停用），证据行标注「含状态(时效收缩×f)」/「纯基准」；⑤ **保守置信**：只有基准 JSON+双方状态齐全的泊松锚可作 evidence，纯基准/近似参数/映射缺失 → 低置信（calc 拒收，仅研究参考）；⑥ `leagues_zh2en.json` 拆 intl/club 两段（intl 语义不变），bridge 按 kind 路由，报告新增 clubData 溯源块与 kinds 字段，模型表加 ML/泊松标记列，calc 模型锚行显示〔ML〕/〔泊松〕。新增离线双锚桥接回归测试（8/8 过）。守门阈值与既有铁律不变 |
 | v1.18.0 | 2026-12-14 | **内置模型分发（自包含）**：把 Match_Prediction 的推理子集快照打进技能包与仓库（`scripts/model/vendor/`，CC0 许可，来源与打包时点见其 `UPSTREAM.md`）——上游训练好的校准 1X2 模型（25MB joblib）+ 编码器 + 期望进球回归器 + 赛果 parquet（已刷新至 2026-11-17）+ 推理代码 4 个文件，共约 27MB。`resolveModelDir` 兜底顺序变为：`--model-dir` > 环境变量 > 本地配置 > **内置 vendor**——装好 Python 推理依赖（约 10 分钟、无训练）技能即可跑模型锚，不再需要外部 Match_Prediction 目录；`findModelPython` 支持 venv/conda 两种布局。`pack.sh` 白名单纳入 12 个 vendor 文件（逐个校验进归档），`.gitignore` 排除 `vendor/.venv/`。**降级模式仍为默认**（上游 MCMC 评级文件未随其仓库分发，vendor 内为空占位；升级完整模式见 model-guide.md 可选章节——默认不训练）。SKILL.md/README/model-guide 同步；守门阈值与既有铁律不变 |
 | v1.17.0 | 2026-12-14 | **新增国际赛模型锚（结合 Match_Prediction 项目）**：对接 [Luis-ntonio/Match_Prediction](https://github.com/Luis-ntonio/Match_Prediction)（国家队 1X2 概率 + 期望进球模型，数据集 martj42 2002+，CC0 许可），只对国家队场次生效，俱乐部赛事日零行为变化。① `fetch` 给国际赛场次打 `⚑国际赛` 标记；② 新增 `model` 子命令（含 `--doctor` 自检）：竞彩中文队名/联赛名映射（白名单制，未收录译名与青年队赛事直接拒收——上游 predict 对未知队名会静默用 Elo 1500 默认值，桥接显式拦截）、调用随仓库分发的校准模型（本仓库默认**降级模式**：不跑 MCMC 训练，评级文件为空时特征取默认值，输出全程显式标注「降级·无MCMC」）、模型概率 vs 市场公允的**分歧筛查**（≥8pp 标 `★分歧`——分歧是深查指引不是 evidence：模型不知道征召/伤停，分歧常由阵容新闻解释）、期望进球→独立泊松网格的**净胜球定量参考**（主赢 2+/恰赢 1、实际让球线覆盖，粗粒度参考不改任何封顶）、每场一条**规范证据行**（picks 引用必须逐字复制）；③ `calc --model` 接入：`model://` 证据字节级校验 + 数据新鲜度（数据集截止早于业务日 >60 天整体失效）+ 置信度检查（样本 <10 场/数据 >120 天不得引用）+ **保守上限——模型锚单独最多支撑 dev +4pp，任何一票永远不可能只靠模型出票**，更高偏离必须有真实 URL 证据作主项；每日模式纯模型锚候选只归档不进 A/B/C；快照记录 modelAnchor 字段；④ `calibrate` 新增**模型锚分组**：含锚候选 vs 其余的命中/ROI + 方向 Brier（模型 vs 市场公允 vs 采信）——模型是否真有增益由赛果回答，长期跑输就收紧或停用；⑤ 环境搭建/数据刷新/降级模式/已知局限见 `references/model-guide.md`（一次性约 10 分钟推理环境，无训练；sklearn 需固定 1.9.0 与仓库模型匹配）。`pack.sh` 白名单纳入 `scripts/model/`（桥接 + 两张映射表）并按扩展名做语法/JSON 校验与归档模型接入检查；新增 `tests/model-anchor.test.mjs`（映射表完整性、字节级校验、保守红线、每日归档、低置信/过期拒收）。守门阈值、既有铁律与教训文件全部不变 |
 | v1.16.0 | 2026-12-13 | 默认每日必出，增加 A/B/C 分级、实时复核、独立统计与严格模式开关。归档默认输出到项目外。 |

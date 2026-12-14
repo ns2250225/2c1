@@ -77,9 +77,16 @@ test('映射表与桥接脚本随技能存在且结构完整', () => {
   assert.ok(leagueKeys.includes('国际赛') && leagueKeys.includes('世界杯'));
   for (const [k, v] of Object.entries(lg)) {
     if (k.startsWith('_')) continue;
-    assert.equal(typeof v.tournament, 'string', `${k} 缺 tournament`);
-    assert.equal(typeof v.neutralDefault, 'boolean', `${k} 缺 neutralDefault`);
+    if ((v.kind ?? 'intl') === 'intl') {
+      assert.equal(typeof v.tournament, 'string', `${k} 缺 tournament`);
+      assert.equal(typeof v.neutralDefault, 'boolean', `${k} 缺 neutralDefault`);
+    } else if (v.kind === 'club') {
+      assert.equal(typeof v.base, 'string', `${k} 缺 base 基准键`);
+    } else {
+      assert.fail(`${k} 的 kind 非法：${v.kind}`);
+    }
   }
+  assert.ok(lg['英超']?.kind === 'club' && lg['英超']?.xg === 'Premier League', '英超 club 配置缺失');
   assert.ok(existsSync(bridge), '缺少 intl_bridge.py');
 });
 
@@ -105,7 +112,7 @@ test('URL 证据主项 + 模型锚印证：合格并写入快照 modelAnchor', (
   );
   assert.equal(result.status, 0, out);
   assert.match(out, /模型锚：model-report\.json（降级·无MCMC/);
-  assert.match(out, /   模型锚：模型胜平负 45\.4\/29\.8\/24\.7%/);
+  assert.match(out, /   模型锚〔ML〕：模型胜平负 45\.4\/29\.8\/24\.7%/);
   const cand = prediction.candidates.find((c) => c.matchNumStr === '测试001' && c.status === '合格');
   assert.ok(cand.modelAnchor);
   assert.equal(cand.modelAnchor.degraded, true);
@@ -164,4 +171,66 @@ test('同名双模型锚引用拒收', (context) => {
   const { out } = calc([{ matchNumStr: '测试001', pool: 'had', pick: 'h', dev: 15, evidence: [urlEv, line(), line()], reason: '合成证据' }],
     '--mode', 'strict', '--model', 'model-report.json');
   assert.match(out, /最多引用一条 model\:\/\/ 模型锚证据/);
+});
+
+test('俱乐部泊松锚（offline）：intl+club 同报告双锚，纯基准低置信', (context) => {
+  const vendor = fileURLToPath(new URL('../scripts/model/vendor/', import.meta.url));
+  const py = ['Scripts/python.exe', 'python.exe', 'bin/python']
+    .map((p) => join(vendor, '.venv', p))
+    .find((p) => existsSync(p));
+  if (!py) return context.skip('vendor .venv 未安装，跳过桥接集成测试');
+  const bridge = fileURLToPath(new URL('../scripts/model/intl_bridge.py', import.meta.url));
+  const root = mkdtempSync(join(tmpdir(), 'sporttery-club-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const date = beijing().slice(0, 10);
+  const req = {
+    businessDate: date, divergencePp: 8,
+    matches: [
+      { matchNumStr: '测试001', home: '日本', away: '巴西', league: '国际赛', kind: 'intl',
+        tournament: 'Friendly', neutral: true, goalLine: null, pMkt: { h: 0.42, d: 0.26, a: 0.32 } },
+      { matchNumStr: '测试002', home: '曼联', away: '利物浦', league: '英超', kind: 'club',
+        goalLine: -1, pMkt: { h: 0.35, d: 0.28, a: 0.37 } },
+    ],
+  };
+  const outPath = join(root, 'sporttery-model-test.json');
+  const res = spawnSync(py, ['-I', bridge, '--model-dir', vendor, '--out', outPath, '--offline'],
+    { input: JSON.stringify(req), cwd: root, encoding: 'utf8', timeout: 240000 });
+  assert.equal(res.status, 0, (res.stderr || '') + (res.stdout || '').slice(0, 300));
+  // 桥接把报告 JSON 写 stdout（文件落盘由 mjs 的 model 子命令负责）
+  const report = JSON.parse(res.stdout);
+  assert.deepEqual(report.kinds.sort(), ['ml-intl', 'poisson-club']);
+  const intl = report.matches['测试001'];
+  const club = report.matches['测试002'];
+  assert.equal(intl.kind, 'ml-intl');
+  assert.equal(club.kind, 'poisson-club');
+  assert.ok(Math.abs(club.pModel.h + club.pModel.d + club.pModel.a - 1) < 1e-6, '泊松 1X2 概率和应为 1');
+  assert.ok(club.lambda.home > 0.3 && club.lambda.home < 4.5 && club.lambda.away > 0.3 && club.lambda.away < 4.5);
+  assert.equal(club.lambda.status, '纯基准');
+  assert.equal(club.confidence, 'low', 'offline 无 xG 快照 → 纯基准锚必须低置信');
+  assert.match(club.evidenceText, /模型锚\(泊松·俱乐部\)/);
+  assert.match(club.evidenceText, /model:\/\/sporttery-model-test\.json#测试002/);
+  assert.ok(club.hhadGrid && club.hhadGrid.homeCover + club.hhadGrid.push + club.hhadGrid.awayCover > 0.99,
+    '让球线覆盖概率应覆盖全部结果');
+  assert.ok(report.clubData && /MattCheng23\/football-analysis/.test(report.clubData.attribution), '署名必须在报告里');
+  // calc 侧：低置信俱乐部锚作为 evidence 会被拒收
+  writeFileSync(outPath, JSON.stringify(report));
+  const urlEv = `[官方] ${date} 隔离测试合成公告 https://example.com/x`;
+  const clubsLine = club.evidenceText;
+  const calcRes = spawnSync(process.execPath, [script, 'lessons', '--compact'], { cwd: root, encoding: 'utf8' });
+  assert.equal(calcRes.status, 0);
+  const data = { fetchedAt: date + ' 12:00', businessDate: date, mode: 'daily-required', matches: [
+    { matchId: '2', matchNumStr: '测试002', matchDate: date, matchTime: '23:00', league: '英超', intl: false,
+      home: '曼联', away: '利物浦', had: { h: 2.9, d: 3.4, a: 2.3, single: 1, bettingAllup: 1, selling: null },
+      hhad: { h: 3.9, d: 3.6, a: 1.8, goalLine: -1, single: 0, bettingAllup: 1, selling: null },
+      history: null, screen: { skip: false } } ] };
+  writeFileSync(join(root, 'data.json'), JSON.stringify(data));
+  writeFileSync(join(root, 'picks.json'), JSON.stringify({
+    bankroll: 4000, legs: 2,
+    picks: [{ matchNumStr: '测试002', pool: 'had', pick: 'a', dev: 3, evidence: [urlEv, clubsLine], reason: '合成候选' }],
+  }));
+  const calc = spawnSync(process.execPath, [script, 'calc', '--data', 'data.json', '--picks', 'picks.json',
+    '--bankroll', '4000', '--devig', 'proportional', '--pred-out', 'p.json', '--mode', 'strict',
+    '--model', 'sporttery-model-test.json'], { cwd: root, encoding: 'utf8' });
+  const out = (calc.stdout ?? '') + (calc.stderr ?? '');
+  assert.match(out, /低置信（.*纯基准|低置信（.*内置近似参数|低置信（/);
 });

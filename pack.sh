@@ -17,7 +17,7 @@ OUTPUT_DIR="${1:-$(dirname "$SCRIPT_DIR")}"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
 ZIP_FILE="$OUTPUT_DIR/$SKILL_NAME-v$SKILL_VERSION.zip"
 
-RUNTIME=(scripts/sporttery_2c1.mjs scripts/model/intl_bridge.py scripts/model/teams_zh2en.json scripts/model/leagues_zh2en.json)
+RUNTIME=(scripts/sporttery_2c1.mjs scripts/model/intl_bridge.py scripts/model/club_poisson.py scripts/model/teams_zh2en.json scripts/model/clubs_zh2en.json scripts/model/leagues_zh2en.json)
 shopt -s nullglob
 # 内置模型快照（Match_Prediction 推理子集，CC0；UPSTREAM.md 记录来源与打包时点）
 VENDOR=(
@@ -55,16 +55,23 @@ for script in "${RUNTIME[@]}"; do
             || echo "（未检测到 python，跳过 $script 语法检查）" ;;
   esac
 done
-# 映射表完整性：队名映射不得含未映射值，联赛表每项必须有 tournament 与 neutralDefault
+# 映射表完整性：队名映射不得含空值，联赛表按 kind 校验（intl 需 tournament+neutralDefault，club 需 base）
 node -e "
 const fs = require('fs');
 const tm = JSON.parse(fs.readFileSync('scripts/model/teams_zh2en.json', 'utf8'));
 const keys = Object.keys(tm).filter((k) => !k.startsWith('_'));
 if (!keys.length || keys.some((k) => typeof tm[k] !== 'string' || !tm[k].trim())) { console.error('teams_zh2en.json 存在空映射'); process.exit(1); }
+const cm = JSON.parse(fs.readFileSync('scripts/model/clubs_zh2en.json', 'utf8'));
+const ckeys = Object.keys(cm).filter((k) => !k.startsWith('_'));
+if (!ckeys.length || ckeys.some((k) => typeof cm[k] !== 'string' || !cm[k].trim())) { console.error('clubs_zh2en.json 存在空映射'); process.exit(1); }
 const lg = JSON.parse(fs.readFileSync('scripts/model/leagues_zh2en.json', 'utf8'));
 for (const [k, v] of Object.entries(lg)) {
   if (k.startsWith('_')) continue;
-  if (typeof v !== 'object' || typeof v.tournament !== 'string' || !v.tournament || typeof v.neutralDefault !== 'boolean') { console.error('leagues_zh2en.json 项不完整: ' + k); process.exit(1); }
+  if ((v.kind ?? 'intl') === 'intl') {
+    if (typeof v.tournament !== 'string' || !v.tournament || typeof v.neutralDefault !== 'boolean') { console.error('leagues_zh2en.json intl 项不完整: ' + k); process.exit(1); }
+  } else if (v.kind === 'club') {
+    if (typeof v.base !== 'string' || !v.base) { console.error('leagues_zh2en.json club 项不完整: ' + k); process.exit(1); }
+  } else { console.error('leagues_zh2en.json kind 非法: ' + k); process.exit(1); }
 }
 "
 TESTS=(tests/*.test.mjs)

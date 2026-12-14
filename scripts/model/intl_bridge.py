@@ -29,9 +29,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 BRIDGE_DIR = Path(__file__).resolve().parent
-STALENESS_LIMIT_DAYS = 60  # 数据集截止早于业务日超过该天数 → evidenceValid=false，模型证据整体失效
+STALENESS_LIMIT_DAYS = 60  # 数据集截止早于业务日超过该天数 → evidenceValid=false，ML 模型证据整体失效
 
 TEAM_MAP_FILE = BRIDGE_DIR / "teams_zh2en.json"
+CLUBS_MAP_FILE = BRIDGE_DIR / "clubs_zh2en.json"
+LEAGUES_MAP_FILE = BRIDGE_DIR / "leagues_zh2en.json"
 
 
 def beijing_today():
@@ -56,6 +58,22 @@ def load_team_map():
     except Exception as e:
         raise RuntimeError(f"队名映射表读取失败（{TEAM_MAP_FILE}）：{e}")
     return {k: v for k, v in raw.items() if not k.startswith("_")}
+
+
+def load_club_maps():
+    """返回 (俱乐部队名映射, 联赛配置字典)。俱乐部映射读取失败不阻塞国际赛锚。"""
+    clubs, leagues = {}, {}
+    try:
+        raw = json.loads(CLUBS_MAP_FILE.read_text(encoding="utf-8"))
+        clubs = {k: v for k, v in raw.items() if not k.startswith("_")}
+    except Exception as e:
+        log(f"俱乐部队名映射表读取失败（{CLUBS_MAP_FILE}）：{e} → 俱乐部锚全部退化为联赛基准")
+    try:
+        raw = json.loads(LEAGUES_MAP_FILE.read_text(encoding="utf-8"))
+        leagues = {k: v for k, v in raw.items() if not k.startswith("_")}
+    except Exception as e:
+        log(f"联赛映射表读取失败（{LEAGUES_MAP_FILE}）：{e} → 俱乐部锚不可用")
+    return clubs, leagues
 
 
 def poisson_grid(lam_home, lam_away, max_goals=12):
@@ -125,6 +143,7 @@ def main():
     ap.add_argument("--model-dir", default=os.environ.get("SPORTTERY_MODEL_DIR") or None)
     ap.add_argument("--out", required=True, help="报告输出路径（model:// 引用用其文件名）")
     ap.add_argument("--divergence-pp", type=float, default=8.0)
+    ap.add_argument("--offline", action="store_true", help="跳过基准数据抓取（仅用缓存/内置近似参数，测试用）")
     args = ap.parse_args()
 
     if not args.model_dir:
@@ -157,6 +176,18 @@ def main():
     business_date = str(req.get("businessDate") or beijing_today())
     divergence_pp = float(req.get("divergencePp") or 8.0)
     team_map = load_team_map()
+    clubs_map, leagues_map = load_club_maps()
+
+    # 俱乐部泊松锚数据（联赛攻防基准 + 联赛xG基准）：运行时抓取 + 缓存，不入库（上游内容许可）
+    club_base = club_xg = None
+    base_src = xg_src = "off"
+    club_matches = [m for m in (req.get("matches") or []) if (m.get("kind") == "club" or (m.get("kind") is None and (leagues_map.get(m.get("league") or "") or {}).get("kind") == "club"))]
+    if club_matches:
+        sys.path.insert(0, str(BRIDGE_DIR))
+        import club_poisson
+        club_base, base_src = club_poisson.load_league_base(offline=args.offline)
+        club_xg, xg_src = club_poisson.load_xg_base(offline=args.offline)
+        log(f"俱乐部基准：攻防基准 {base_src or '不可用'}｜xG基准 {xg_src or '不可用'}（{club_poisson.XG_DATA_DATE} 快照）")
 
     results = pd.read_parquet(model_dir / "data" / "processed" / "results_clean.parquet")
     ratings_path = model_dir / "data" / "processed" / "mcmc_ratings.parquet"
@@ -186,6 +217,24 @@ def main():
     errors = []
     for m in req.get("matches") or []:
         num = m.get("matchNumStr")
+        lg_meta = leagues_map.get(m.get("league") or "") or {}
+        kind = m.get("kind") or lg_meta.get("kind")
+        if kind == "club":
+            if not lg_meta.get("base"):
+                unmapped.append({"matchNumStr": num, "home": m.get("home"), "away": m.get("away"),
+                                 "reason": f"联赛「{m.get('league')}」无攻防基准（未配置 base 键）→ 不做模型锚"})
+                continue
+            try:
+                out_matches[num] = club_poisson.build_club_entry(
+                    m, lg_meta, club_base, club_xg, xg_src, clubs_map, business_date, args.out
+                )
+            except Exception as e:
+                errors.append({"matchNumStr": num, "error": f"{type(e).__name__}: {e}"})
+            continue
+        if kind not in (None, "intl"):
+            unmapped.append({"matchNumStr": num, "home": m.get("home"), "away": m.get("away"),
+                             "reason": f"未知模型锚 kind={kind}"})
+            continue
         home_zh, away_zh = m.get("home"), m.get("away")
         home_en = team_map.get(home_zh)
         away_en = team_map.get(away_zh)
@@ -257,6 +306,7 @@ def main():
 
         rec = {
             "matchNumStr": num,
+            "kind": "ml-intl",
             "home": home_zh, "away": away_zh,
             "homeEn": home_en, "awayEn": away_en,
             "league": m.get("league"),
@@ -288,6 +338,13 @@ def main():
         "stalenessLimitDays": STALENESS_LIMIT_DAYS,
         "divergencePp": divergence_pp,
         "gridNote": "独立泊松近似（无 Dixon-Coles 修正），净胜球参考为粗粒度参考",
+        "kinds": sorted({e.get("kind", "ml-intl") for e in out_matches.values()}),
+        "clubData": {
+            "baseSource": base_src,
+            "xgSource": xg_src,
+            "xgDataDate": club_poisson.XG_DATA_DATE if club_matches else None,
+            "attribution": "联赛攻防基准/联赛xG基准 引自 MattCheng23/football-analysis（内容保留所有权利，运行时引用+署名，不入库）；λ公式与参数改编自其 MIT 代码 poisson_predict.py V10.36",
+        } if club_matches else None,
         "matches": out_matches,
         "unmapped": unmapped,
         "errors": errors,

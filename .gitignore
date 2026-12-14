@@ -18,3 +18,4 @@ sporttery-model-*.json
 sporttery-predictions-*.json
 sporttery-results.json
 sporttery-lessons-read.json
+sporttery-*-cache.json
