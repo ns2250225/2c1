@@ -3,3 +3,18 @@
 
 # 打包产物（用 pack.sh 重新生成）
 *.zip
+
+# 模型锚本地配置（指向本机 Match_Prediction 目录，不入库）
+scripts/model/model-path.local.json
+
+# 上游模型仓库的本地克隆与运行产物
+_external/
+# 内置模型快照里的运行环境（模型文件本身入库，venv 不入库）
+scripts/model/vendor/.venv/
+__pycache__/
+picks.json
+sporttery-matches-*.json
+sporttery-model-*.json
+sporttery-predictions-*.json
+sporttery-results.json
+sporttery-lessons-read.json

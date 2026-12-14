@@ -1,0 +1,23 @@
+{
+  "_说明": "竞彩国际赛联赛名(leagueAbbName) → Match_Prediction 数据集锦标赛名与中立场默认。只按本白名单识别国际赛：未列出的联赛一律当作俱乐部赛事处理（宁漏勿错——把俱乐部球队喂给国家队模型会得到垃圾预测）。tournament 名必须与上游 features.py 的 TOURNAMENT_TIERS 键一致。决赛圈赛事 neutralDefault=true（东道主主场会被保守地当中立场，见 model-guide.md 局限说明）；预选赛/友谊赛 neutralDefault=false（名义主队按真实主场处理）。青年队赛事（世青赛/亚青赛/U23亚洲杯/奥运会等）数据集不含，不得加入本表。",
+  "国际赛": { "tournament": "Friendly", "neutralDefault": false },
+  "世亚预": { "tournament": "FIFA World Cup qualification", "neutralDefault": false },
+  "世欧预": { "tournament": "FIFA World Cup qualification", "neutralDefault": false },
+  "世南预": { "tournament": "FIFA World Cup qualification", "neutralDefault": false },
+  "世中北美预": { "tournament": "FIFA World Cup qualification", "neutralDefault": false },
+  "世北美预": { "tournament": "FIFA World Cup qualification", "neutralDefault": false },
+  "世非预": { "tournament": "FIFA World Cup qualification", "neutralDefault": false },
+  "世大洋预": { "tournament": "FIFA World Cup qualification", "neutralDefault": false },
+  "欧国联": { "tournament": "UEFA Nations League", "neutralDefault": false },
+  "中北美国联": { "tournament": "CONCACAF Nations League", "neutralDefault": false },
+  "亚洲杯": { "tournament": "AFC Asian Cup", "neutralDefault": true },
+  "亚预赛": { "tournament": "AFC Asian Cup qualification", "neutralDefault": false },
+  "欧洲杯": { "tournament": "UEFA Euro", "neutralDefault": true },
+  "欧预赛": { "tournament": "UEFA Euro qualification", "neutralDefault": false },
+  "美洲杯": { "tournament": "Copa América", "neutralDefault": true },
+  "非洲杯": { "tournament": "African Cup of Nations", "neutralDefault": true },
+  "非预赛": { "tournament": "African Cup of Nations qualification", "neutralDefault": false },
+  "金杯赛": { "tournament": "Gold Cup", "neutralDefault": true },
+  "世界杯": { "tournament": "FIFA World Cup", "neutralDefault": true },
+  "东亚杯": { "tournament": "EAFF Championship", "neutralDefault": false }
+}

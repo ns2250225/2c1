@@ -1,12 +1,12 @@
 ---
 name: sporttery-2c1
-version: 1.16.0
+version: 1.18.0
 display_name: 竞彩2串1 · 每日推荐与严格模式
 display_name_en: Sporttery 2C1 Daily and Strict Picks
 when_to_use: '用户提到足彩、竞彩、2串1、二串一、串关、正EV、凯利公式、仓位管理，或想让你推荐今天/明天可买的竞彩比赛组合、输出竞彩分析报告、赛后复盘赛果并校准判断时使用。'
-description: '竞彩足球 2串1、二串一、串关、正EV、凯利仓位、赛后复盘与校准。默认每日必出模式：抓取竞彩网可售赛事，核验盘外证据与实时赛单，按 A 正式、B 常规、C 弱证据顺序选一组跨联赛组合。用户要求仅正EV时走严格模式。'
-description_zh: '默认每日必出一组跨联赛竞彩2串1，证据或实时复核不足则说明原因；可切换严格正EV模式。'
-description_en: 'Football parlays: default daily-required mode chooses one evidence-backed cross-league combination after live checks. Strict mode only reports qualifying positive-EV picks.'
+description: '竞彩足球 2串1、二串一、串关、正EV、凯利仓位、赛后复盘与校准。默认每日必出模式：抓取竞彩网可售赛事，核验盘外证据与实时赛单，按 A 正式、B 常规、C 弱证据顺序选一组跨联赛组合；国际赛场次可用 Match_Prediction 模型锚（分歧筛查 + 受限[数据]类证据）。用户要求仅正EV时走严格模式。'
+description_zh: '默认每日必出一组跨联赛竞彩2串1，证据或实时复核不足则说明原因；国际赛场次附带模型锚研究指引；可切换严格正EV模式。'
+description_en: 'Football parlays: default daily-required mode chooses one evidence-backed cross-league combination after live checks, with an optional quantitative model anchor (Match_Prediction) for international fixtures. Strict mode only reports qualifying positive-EV picks.'
 ---
 
 # 竞彩 2串1 · 每日推荐与严格模式
@@ -15,7 +15,7 @@ description_en: 'Football parlays: default daily-required mode chooses one evide
 
 每日模式在本次评估中按 A → B → C 仅选一组。A 是原正式星标，B/C 不是正 EV 承诺，可出现负期望。所有等级都要跨联赛、有支持原方向的可核验盘外证据、通过教训和实时赛单复核。缺少合法组合就写“今日弃盘”及具体原因，不用市场热门补腿。
 
-> **按需参考文档（日常推荐分析无需全读）**：回测依据与完整参数手册见 [references/methodology.md](references/methodology.md)；进入复盘模式时读 [references/review-calibrate.md](references/review-calibrate.md)；遇到 API/搜索不可用时读 [references/fallback-report.md](references/fallback-report.md)。
+> **按需参考文档（日常推荐分析无需全读）**：回测依据与完整参数手册见 [references/methodology.md](references/methodology.md)；进入复盘模式时读 [references/review-calibrate.md](references/review-calibrate.md)；遇到 API/搜索不可用时读 [references/fallback-report.md](references/fallback-report.md)；国际赛场次跑模型锚前/环境异常时读 [references/model-guide.md](references/model-guide.md)。
 
 ---
 
@@ -45,6 +45,7 @@ EV / 凯利 f     = (p_used × O) − 1 ／ (O × p_used − 1) / (O − 1)
 | 正路通道 | 胜平负热门方 `p_mkt ≥ 60%` 单腿 EV 线 +4%、整串仍 >+8%、串关仓位封顶 1%；证据后盘口逆势（退盘 ≥1.5pp）→ 拒收。**50%~60% 浅盘热门不进通道**（实测 ROI −20%） |
 | 逆正路硬门槛 | 存在 `p_mkt ≥ 60%` 热门时，唱反调方向（平 / 冷门胜 / ±1 不败）须证据尚未被定价：早于开盘 / 已顺势 ≥1.5pp / 无历史 → **拒收（下调 dev 也不能通过）** |
 | 证据时效宽限 | 比开盘日早 ≤1 天（`--open-grace-days 1`）不算早于开盘，按开盘以来盘口走势核对；早 ≥2 天视为初盘已定价 |
+| 模型锚（仅国际赛） | Match_Prediction 模型证据（`model://` 引用，calc `--model` 字节级校验）**单独最多支撑 dev +4pp**，够不到 +8% 铁线——**任何一票永远不可能只靠模型出票**；更高偏离必须有真实 URL 证据作主项，模型行只作印证。分歧是深查指引不是 evidence；所有既有封顶不变 |
 
 ---
 
@@ -74,7 +75,7 @@ EV / 凯利 f     = (p_used × O) − 1 ／ (O × p_used − 1) / (O − 1)
 - **先写定 dev 再跑 calc，严禁凑线**：未过铁线不能进入正式推荐，是否可进 B/C 由脚本判定；证据不变而上调 dev 会被脚本留痕拒收。
 - **盘口/赔率结构不是证据**："高水""浅盘"是基准本身，循环论证；无盘外信息一律不提交。
 - **综合权衡，不逐条加分**：公允 ≥75% 热门同等证据取锚点下沿；多源公开伤停 ≠ 高 dev，对照盘口走势表只主张尚未被定价的部分。
-- **可核验 evidence 格式**：`[官方]/[媒体]/[数据] YYYY-MM-DD 一句话事实 https://真实来源链接`。dev>0 而无任一条三要素齐全的 evidence 会被拒收；严禁编造新闻或 URL；同一场只提交 1 个方向。
+- **可核验 evidence 格式**：`[官方]/[媒体]/[数据] YYYY-MM-DD 一句话事实 https://真实来源链接`。dev>0 而无任一条三要素齐全的 evidence 会被拒收；严禁编造新闻或 URL；同一场只提交 1 个方向。**例外（模型锚）**：国际赛场次可引用 model 子命令输出的规范证据行（含 `model://<报告文件>#<场次>` 引用），**必须逐字复制**，calc `--model` 做字节级校验与数据新鲜度/置信度检查；模型锚单独最多支撑 dev +4pp，超过必须有 URL 证据作主项。
 
 ## 凯利值 → 仓位表（200 份银行库，单注 2 元整数倍）
 
@@ -108,7 +109,18 @@ node <skill目录>/scripts/sporttery_2c1.mjs lessons --compact
 node <skill目录>/scripts/sporttery_2c1.mjs fetch --date YYYY-MM-DD
 ```
 
-脚本输出：可售场次总览、**确定性无损剪枝标记 `⛔跳过`**、**按联赛分组的待筛查清单**（标出 `[正路]`）、以及待筛查场次的**盘口走势表**（任一方向变化 ≥1.5pp 即视同有信号，≥2pp 标 `★异动`），并写入 `./sporttery-matches-<业务日>.json`。**正式推荐分析禁用 `--no-history`**：无赔率历史时早停与「未被定价」判定失去客观基准，逆正路与不败 >12pp 候选会被脚本结构性拒收。
+脚本输出：可售场次总览、**确定性无损剪枝标记 `⛔跳过`**、**按联赛分组的待筛查清单**（标出 `[正路]`）、待筛查场次的**盘口走势表**（任一方向变化 ≥1.5pp 即视同有信号，≥2pp 标 `★异动`），并写入 `./sporttery-matches-<业务日>.json`。**国际赛场次打 `⚑国际赛` 标记**。**正式推荐分析禁用 `--no-history`**：无赔率历史时早停与「未被定价」判定失去客观基准，逆正路与不败 >12pp 候选会被脚本结构性拒收。
+
+### Step 2.5 国际赛模型锚（仅当 fetch 输出含 ⚑国际赛场次）
+
+```bash
+node <skill目录>/scripts/sporttery_2c1.mjs model --data ./sporttery-matches-YYYY-MM-DD.json
+```
+
+- **俱乐部赛事日没有 ⚑国际赛 标记 → 跳过本步**（模型只覆盖国家队比赛；对俱乐部场次无意义）。
+- **模型文件已随技能内置**（scripts/model/vendor/，Match_Prediction 推理快照）——只需装一次 Python 推理依赖（约 10 分钟，无训练，见 [references/model-guide.md](references/model-guide.md)）；依赖未装时脚本会明确报错——此时**如实注明「模型锚不可用」照常走 Step 4**，不要为了等模型停下来。环境异常可先跑 `model --doctor` 自检。
+- 脚本输出：每场**模型胜平负 vs 市场公允**、**最大分歧**（≥8pp 标 `★分歧`）、**净胜球参考**（主赢 2+/恰赢 1、实际让球线覆盖）、**规范证据行**，写入 `./sporttery-model-<业务日>.json`。队名映射失败（未收录译名/青年队赛事）的场次列在 `⛔` 行，这些场次**没有模型锚**。
+- **用法边界**：① `★分歧` 场值得优先深查——模型不知道征召/伤停/大名单等阵容信息，分歧常由这些解释（模型指出"哪里值得查"，检索解释"为什么"）；**分歧本身不是 evidence，不能直接填 dev**。② 净胜球参考给"净胜球边际"类证据补定量锚——仍须真实边际证据才能提交，参考不改任何封顶。③ 引用模型锚时把**规范证据行逐字复制**进 `picks.json` 的 evidence（calc 字节级校验），跑 `calc` 时加 `--model ./sporttery-model-<业务日>.json`。④ 模型锚单独最多支撑 dev +4pp，永不单独出票（见护栏表）。
 
 ### Step 3 确定性无损剪枝（零主观筛选）
 
@@ -126,6 +138,7 @@ node <skill目录>/scripts/sporttery_2c1.mjs fetch --date YYYY-MM-DD
 
 - **普通场（1 条）**：
   - `"<主队> vs <客队> 伤停 停赛 轮换 复出 首发 战意 赛程 <YYYY年M月>"`
+- **★分歧场（模型锚标 `★分歧` 的场次，加查 1 条）**：`"<主队> vs <客队> 大名单 征召 伤停 国家队 <YYYY年M月>"`——模型不知道征召/伤停/大名单，分歧常由阵容新闻解释；查到未定价的阵容信息按正常证据流程归类提交，查不到原因时**分歧本身不是 evidence**，本场不提交（与 `★异动` 查无原因的处理一致）。
 - **触发式对称补查**：任一场的 query 结果明显只命中一方（尤其只有热门方新闻——历史教训：合并伤停 query 结果几乎全是热门队缺人）且该场进入深查时，补查 1 条另一方的单队 query（`"<弱队> 伤停 轮换 状态 <YYYY年M月>"`）。
 - **正路候选场（对称 2 条 + 战术克制 1 条，不得跳过）**：
   - `"<弱队> 伤停 停赛 主力缺阵 轮换 首发 <YYYY年M月>"`（防只查到热门利空）
@@ -203,16 +216,28 @@ node <skill目录>/scripts/sporttery_2c1.mjs fetch --date YYYY-MM-DD
         "[媒体] 2026-12-06 队报：客队近 5 场 xG 全面落后 https://<真实报道链接>"
       ],
       "reason": "官方停赛公告为近期且盘口未动，与状态同向；反面：主队缺一名边卫但替补齐整——结果证据走 had 主胜"
+    },
+    {
+      "matchNumStr": "周日003", "pool": "had", "pick": "a", "dev": 12,
+      "evidence": [
+        "[官方] 2026-12-14 足协公告：主队三名主力退出本期集训 https://<真实公告链接>",
+        "[数据] 2026-12-14 模型锚(降级·无MCMC)：…（<— model 子命令输出的规范证据行，整行逐字复制，不得改动任何数字；model://sporttery-model-2026-12-14.json#周日003）"
+      ],
+      "reason": "退队公告未定价 + 模型锚印证客队方向；反面：客队一周双赛——结果证据走 had 客胜"
     }
   ]
 }
 ```
+
+模型锚 evidence 示例仅示意格式——**实际引用时必须整行逐字复制 model 子命令的输出**（一行含完整概率与 `model://` 引用），并给 calc 加 `--model`。
 
 ### Step 5 计算与生成组合
 
 ```bash
 node <skill目录>/scripts/sporttery_2c1.mjs calc --data ./sporttery-matches-YYYY-MM-DD.json --picks picks.json --bankroll 4000
 ```
+
+**国际赛日（Step 2.5 跑过 model 且有候选引用模型锚）时加 `--model ./sporttery-model-YYYY-MM-DD.json`**——否则引用了 `model://` 证据的候选会被整体拒收。
 
 脚本校验读取回执、结构、证据、盘口、偏离及历史记录。每日模式对所有等级复核同业务日的官方在售状态、场次身份、玩法可串、截止时间、让球线和所选玩法全池报价；失效腿剔除后仅从其他原评估中重选。当天与前两个北京时间自然日内至少一条有效证据，采信偏离为正，不能带待复核警告。脚本只能校验格式，证据内容及反面风险必须人工核实。
 
@@ -240,7 +265,7 @@ node <skill目录>/scripts/sporttery_2c1.mjs calc --data ./sporttery-matches-YYY
 ## 单场评估
 | 场次 | 选择 | 奖金 | 公允p | dev | 采信p | EV | 凯利 | 盘口走势 | 结论 |
 |---|---|---|---|---|---|---|---|---|---|
-（每条合格候选下方列出可核验 evidence 含链接、反面证据，以及「教训对照：<calc 命中的教训文件名> → 逐条对照结论」；命中战术克制时补一行「战术克制：<克制对> → <风险>（印证项，不单独计 dev）」，战术克制 × xG 异常 × 该方向盘口未动或逆动三重同现时结论列标 ⚠重点关注）
+（每条合格候选下方列出可核验 evidence 含链接、反面证据，以及「教训对照：<calc 命中的教训文件名> → 逐条对照结论」；命中战术克制时补一行「战术克制：<克制对> → <风险>（印证项，不单独计 dev）」，战术克制 × xG 异常 × 该方向盘口未动或逆动三重同现时结论列标 ⚠重点关注；候选引用模型锚时补一行「模型锚：<calc 单场评估输出的模型锚行>——分歧是深查指引，模型行只作印证/受限主项（≤4pp）」）
 
 ## 弃盘清单
 （按确定性跳过 / 筛查无信号、豁免未命中或早停 / 深查后证据不足或 calc 拒收未过线分组简明列出原因）
@@ -274,6 +299,7 @@ node <skill目录>/scripts/sporttery_2c1.mjs calc --data ./sporttery-matches-YYY
 - **反凑线**：dev 先于 calc 写定，未过线不进正式推荐，不调 dev、不换方向、不改写证据日期（同一链接随被拒收的候选提交过，再把日期改晚重提会被脚本拒收）。
 - **教训**：不跳过 Step 0，不手写/改动读取回执；`calc`「教训对照」命中的条目逐条核对后才能推荐。
 - **正路 / 逆正路 / 让球红线**：正路不降证据标准；逆正路必须未定价；净胜球方向只吃边际证据（≤12pp）；不败方向 >12pp 须未定价；不碰公允 <18% 长赔。
+- **模型锚红线（仅国际赛）**：模型只覆盖国家队比赛，俱乐部场次禁用；`model://` 证据必须逐字复制 model 子命令输出的规范证据行（calc 字节级校验），严禁手写、改数字、改措辞或跨场次复用；模型锚单独最多支撑 dev +4pp——**任何一票永远不可能只靠模型出票**，更高偏离必须有真实 URL 证据作主项；★分歧是深查指引不是 evidence；队名映射失败/低置信（样本 <10 场、数据 >120 天）场次的模型输出不得引用；数据集截止早于业务日 >60 天时模型证据整体失效；模型大概率不比市场准（上游自述收盘赔率最强），其真实增益由复盘 calibrate 的模型锚分组回答，长期跑输就收紧或停用。
 - **金额与快照**：金额为 2 元整数倍且总额不超预算；不删除/篡改 `sporttery-predictions-<业务日>.json`。
 
 ## 复盘模式

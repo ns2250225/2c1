@@ -17,13 +17,28 @@ OUTPUT_DIR="${1:-$(dirname "$SCRIPT_DIR")}"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
 ZIP_FILE="$OUTPUT_DIR/$SKILL_NAME-v$SKILL_VERSION.zip"
 
-RUNTIME=(scripts/sporttery_2c1.mjs)
+RUNTIME=(scripts/sporttery_2c1.mjs scripts/model/intl_bridge.py scripts/model/teams_zh2en.json scripts/model/leagues_zh2en.json)
 shopt -s nullglob
-REFS=(references/fallback-report.md references/methodology.md references/review-calibrate.md)
+# 内置模型快照（Match_Prediction 推理子集，CC0；UPSTREAM.md 记录来源与打包时点）
+VENDOR=(
+  scripts/model/vendor/src/predict.py
+  scripts/model/vendor/src/features.py
+  scripts/model/vendor/src/train_xgboost.py
+  scripts/model/vendor/src/seed_ensemble.py
+  scripts/model/vendor/models/xgb_1x2_calibrated.joblib
+  scripts/model/vendor/models/encoders.joblib
+  scripts/model/vendor/models/xgb_home_goals.json
+  scripts/model/vendor/models/xgb_away_goals.json
+  scripts/model/vendor/data/processed/results_clean.parquet
+  scripts/model/vendor/data/processed/mcmc_ratings.parquet
+  scripts/model/vendor/LICENSE
+  scripts/model/vendor/UPSTREAM.md
+)
+REFS=(references/fallback-report.md references/methodology.md references/review-calibrate.md references/model-guide.md)
 LESSONS=(lessons/*.md)
 EXAMPLE=examples/picks.example.json
 [ "${#REFS[@]}" -gt 0 ] && [ "${#LESSONS[@]}" -gt 0 ] || fail '没有参考文档或经验教训'
-INCLUDES=(SKILL.md README.md "${RUNTIME[@]}" "${REFS[@]}" "${LESSONS[@]}" "$EXAMPLE")
+INCLUDES=(SKILL.md README.md "${RUNTIME[@]}" "${VENDOR[@]}" "${REFS[@]}" "${LESSONS[@]}" "$EXAMPLE")
 for item in "${INCLUDES[@]}"; do
   [ -f "$item" ] && [ ! -L "$item" ] || fail "缺少或不允许打包 $item"
 done
@@ -32,7 +47,26 @@ for target in $(grep -o 'references/[A-Za-z0-9._-]*\.md' SKILL.md | sort -u); do
 done
 grep -Fq "| v$SKILL_VERSION |" README.md && grep -Fq "$SKILL_NAME-v$SKILL_VERSION.zip" README.md \
   || fail 'README 的版本历史或安装包名未同步'
-for script in "${RUNTIME[@]}"; do node --check "$script"; done
+for script in "${RUNTIME[@]}"; do
+  case "$script" in
+    *.mjs) node --check "$script" ;;
+    *.json) node -e "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'))" "$script" ;;
+    *.py) command -v python >/dev/null 2>&1 && python -c "import ast,sys; ast.parse(open(sys.argv[1],encoding='utf-8').read())" "$script" \
+            || echo "（未检测到 python，跳过 $script 语法检查）" ;;
+  esac
+done
+# 映射表完整性：队名映射不得含未映射值，联赛表每项必须有 tournament 与 neutralDefault
+node -e "
+const fs = require('fs');
+const tm = JSON.parse(fs.readFileSync('scripts/model/teams_zh2en.json', 'utf8'));
+const keys = Object.keys(tm).filter((k) => !k.startsWith('_'));
+if (!keys.length || keys.some((k) => typeof tm[k] !== 'string' || !tm[k].trim())) { console.error('teams_zh2en.json 存在空映射'); process.exit(1); }
+const lg = JSON.parse(fs.readFileSync('scripts/model/leagues_zh2en.json', 'utf8'));
+for (const [k, v] of Object.entries(lg)) {
+  if (k.startsWith('_')) continue;
+  if (typeof v !== 'object' || typeof v.tournament !== 'string' || !v.tournament || typeof v.neutralDefault !== 'boolean') { console.error('leagues_zh2en.json 项不完整: ' + k); process.exit(1); }
+}
+"
 TESTS=(tests/*.test.mjs)
 [ "${#TESTS[@]}" -gt 0 ] || fail '没有回归测试'
 node --test "${TESTS[@]}"
@@ -106,6 +140,11 @@ fi
 diff -qr "$STAGE/$SKILL_NAME" "$STAGE/verified/$SKILL_NAME"
 HELP="$(node "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs")"
 [[ "$HELP" == *'--mode daily-required|strict'* ]] || fail '归档入口缺少推荐模式'
+grep -Fq 'intl_bridge.py' "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs" || fail '归档缺少模型锚桥接接入'
+[ -f "$STAGE/verified/$SKILL_NAME/scripts/model/intl_bridge.py" ] || fail '归档缺少 intl_bridge.py'
+for vendorFile in "${VENDOR[@]}"; do
+  [ -f "$STAGE/verified/$SKILL_NAME/$vendorFile" ] || fail "归档缺少内置模型文件 $vendorFile"
+done
 for doc in SKILL.md README.md; do
   grep -Fq 'daily-required' "$STAGE/verified/$SKILL_NAME/$doc" || fail "$doc 缺少每日模式说明"
 done

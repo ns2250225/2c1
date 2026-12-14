@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // 竞彩足球 2串1 · 正EV + 凯利仓位 工具脚本
 //
-// fetch    : 从竞彩网官方 API 抓取指定业务日的可售赛事（固定奖金 + 赔率变动历史）
+// fetch    : 从竞彩网官方 API 抓取指定业务日的可售赛事（固定奖金 + 赔率变动历史；国际赛场次打 ⚑国际赛 标记）
+// model    : 国际赛模型锚（Match_Prediction 桥接）：模型概率 vs 市场公允分歧、净胜球泊松参考、
+//            规范证据行（model:// 引用，calc --model 字节级校验）；模型锚单独最多支撑 dev +4pp
 // calc     : 按"每场EV>+8%、不同联赛、凯利仓位减半"三条铁律评估候选、生成 2串1 组合
 // results  : 从竞彩网官方 API 抓取指定业务日的赛果与收盘固定奖金
-// calibrate: 用实际赛果校准判断质量（Brier/命中数/串关命中率/经验 λ/CLV/分池 ROI）
+// calibrate: 用实际赛果校准判断质量（Brier/命中数/串关命中率/经验 λ/CLV/分池 ROI/模型锚分组）
 // lessons  : 输出技能目录 lessons/ 下的全部经验教训文件（每次推荐分析前必读，复盘后新增），读完写读取回执；
 //            calc 开头校验回执（没读过教训不出推荐），并把命中合格候选的教训在候选旁重提
 //
@@ -24,6 +26,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const API_BASE = "https://webapi.sporttery.cn/gateway/uniform/football";
@@ -39,6 +42,28 @@ const HTTP_HEADERS = {
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
   Referer: "https://www.sporttery.cn/",
 };
+
+// ---------------- 国际赛模型锚（Match_Prediction 桥接，v1.17.0） ----------------
+// 模型只覆盖国家队比赛（数据集 = 2002+ 男足国家队 A 级赛），俱乐部赛事日完全休眠。
+// 定位：分歧筛查指引 + 净胜球定量参考 + 受限 [数据] 类证据——模型大概率不比市场准
+// （上游 FINDINGS 自述庄家收盘赔率是最强预测器），因此模型证据单独最多支撑 dev
+// +4pp（够不到 +8% 铁线），永远不可能只靠模型出票；真实增益由 calibrate 的模型
+// 锚分组用赛果回答，长期跑输就收紧或停用。
+const MODEL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "model");
+const MODEL_ANCHOR_CAP_PP = 4; // 模型锚单独支撑的偏离上限（pp），保守红线
+const MODEL_REF_RE = /model:\/\/[^\s"'<>）】]+/;
+
+function loadIntlLeagues() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(MODEL_DIR, "leagues_zh2en.json"), "utf8"));
+    const byLeague = {};
+    for (const [k, v] of Object.entries(raw)) if (!k.startsWith("_")) byLeague[k] = v;
+    return { byLeague, leagueSet: new Set(Object.keys(byLeague)) };
+  } catch {
+    return { byLeague: {}, leagueSet: new Set() };
+  }
+}
+const INTL_LEAGUES = loadIntlLeagues();
 
 // 凯利值 -> 仓位铁律表（源自帖子，脚本取区间中值执行）
 const KELLY_TABLE = [
@@ -547,6 +572,7 @@ async function fetchMatches() {
         awayRank: m.awayRank ?? "",
         had: hasPrice(had) ? had : null,
         hhad: hasPrice(hhad) ? hhad : null,
+        intl: INTL_LEAGUES.leagueSet.has(m.league ?? ""),
         history: null,
       };
       item.screen = screenMatchFeasibility(item, screenOpts);
@@ -620,6 +646,7 @@ async function fetchMatches() {
     marks.push(singles.length ? singles.join("+") : "无");
     if (m.had?.bettingAllup === false) marks.push("胜平负不可串");
     if (m.hhad?.bettingAllup === false) marks.push("让球不可串");
+    if (m.intl) marks.push("⚑国际赛");
     if (m.screen?.dailyOnly) marks.push("仅每日候选，须有盘外证据");
     if (m.screen?.skip) {
       marks.push(`⛔跳过(${m.screen.skipReason})`);
@@ -664,6 +691,13 @@ async function fetchMatches() {
     for (const [lg, list] of byLeague) console.log(`  ${lg}（${list.length}场）：${list.join("；")}`);
   }
 
+  const intlActive = activeMatches.filter((m) => m.intl);
+  if (intlActive.length)
+    console.log(
+      `\n⚑ 国际赛 ${intlActive.length} 场（${intlActive.map((m) => `${m.matchNumStr} ${m.home}vs${m.away}`).join("；")}）` +
+        `\n  → Step 2.5 建议：node ${path.basename(SELF)} model --data ${outFile} 获取模型锚（分歧筛查指引 + 受限[数据]类证据）。模型环境未配置时按 references/model-guide.md 搭建；不配置则如实注明「模型锚不可用」继续流程`
+    );
+
   const historyTargets = showSkipped ? matches : activeMatches;
   const withHistory = historyTargets.filter((m) => m.history);
   if (withHistory.length) {
@@ -706,6 +740,236 @@ async function fetchMatches() {
         : `\n⚠ 经验教训尚未就绪：${st.reason}。calc 会因此拒绝计算——提交候选前先运行本脚本的 lessons --compact 子命令读完行动清单（SKILL.md Step 0）。`
     );
   }
+}
+
+// ---------------- model（国际赛模型锚） ----------------
+// Match_Prediction（国家队 1X2/期望进球模型，数据集 martj42 2002+）桥接：
+// 产出 sporttery-model-<业务日>.json，含每场模型概率 vs 市场公允的分歧、净胜球
+// 泊松参考、置信度与规范证据行（picks.json 引用时必须逐字复制，calc 字节级校验）。
+// 模型锚定位：研究指引 + 受限 [数据] 类证据；不改变任何封顶与铁律。
+
+function resolveModelDir({ quiet = false } = {}) {
+  const fromArg = arg("--model-dir");
+  const fromEnv = process.env.SPORTTERY_MODEL_DIR;
+  let fromLocal = null;
+  try {
+    fromLocal = JSON.parse(
+      fs.readFileSync(path.join(MODEL_DIR, "model-path.local.json"), "utf8")
+    ).modelDir;
+  } catch {}
+  // 打包版兜底：技能自带的内置模型快照（scripts/model/vendor，随包分发）——
+  // 装好 Python 依赖即可运行，无需外部 Match_Prediction 目录
+  const vendored = path.join(MODEL_DIR, "vendor");
+  const candidates = [fromArg, fromEnv, fromLocal, vendored].filter(Boolean).map((d) =>
+    path.resolve(String(d))
+  );
+  const dir = candidates.find((d) => fs.existsSync(path.join(d, "src", "predict.py")));
+  if (!dir && !quiet)
+    die(
+      "模型环境未定位（Match_Prediction 目录）。任一方式配置后重试：\n" +
+        "  1) model 子命令加 --model-dir <Match_Prediction目录>\n" +
+        "  2) 环境变量 SPORTTERY_MODEL_DIR=<Match_Prediction目录>\n" +
+        `  3) 在 ${path.join(MODEL_DIR, "model-path.local.json")} 写 {"modelDir": "<目录>"}（本地配置，不会打包）\n` +
+        `  4) 使用技能内置模型快照：在 ${vendored} 下建 .venv 并装推理依赖（references/model-guide.md）\n` +
+        "  环境搭建见 references/model-guide.md；未配置时在报告注明「模型锚不可用」继续流程"
+    );
+  return dir ?? null;
+}
+
+function findModelPython(modelDir) {
+  const venv = [
+    path.join(modelDir, ".venv", "Scripts", "python.exe"), // venv (Windows)
+    path.join(modelDir, ".venv", "python.exe"), // conda env 前缀布局
+    path.join(modelDir, ".venv", "bin", "python"), // venv (Unix)
+  ].find((p) => fs.existsSync(p));
+  if (venv) return venv;
+  console.log("⚠ 模型目录下未找到 .venv，回退系统 python（依赖缺失时桥接会明确报错）");
+  return "python";
+}
+
+function runModelDoctor() {
+  const modelDir = resolveModelDir({ quiet: true });
+  if (!modelDir) {
+    console.log("模型环境：❌ 未定位 Match_Prediction 目录（配置方式见 resolveModelDir 报错提示 / references/model-guide.md）");
+    return;
+  }
+  console.log(`模型目录：✅ ${modelDir}`);
+  const py = findModelPython(modelDir);
+  console.log(`Python：${py.includes(".venv") ? "✅" : "⚠"} ${py}`);
+  const probe = spawnSync(
+    py,
+    [
+      "-I",
+      "-c",
+      "import json,sys\n" +
+        "from pathlib import Path\n" +
+        "out = {}\n" +
+        "try:\n" +
+        "    import pandas, xgboost, sklearn, joblib, pyarrow\n" +
+        "    out['deps'] = 'ok'\n" +
+        "except Exception as e:\n" +
+        "    out['deps'] = f'missing: {e}'\n" +
+        "base = Path(sys.argv[1])\n" +
+        "rp = base / 'data' / 'processed' / 'results_clean.parquet'\n" +
+        "mp = base / 'data' / 'processed' / 'mcmc_ratings.parquet'\n" +
+        "try:\n" +
+        "    import pandas as pd\n" +
+        "    if rp.exists():\n" +
+        "        df = pd.read_parquet(rp)\n" +
+        "        out['resultsRows'] = int(len(df)); out['cutoff'] = str(df['date'].max())[:10]\n" +
+        "    else: out['resultsRows'] = 0\n" +
+        "    out['ratingsRows'] = int(len(pd.read_parquet(mp))) if mp.exists() else 0\n" +
+        "except Exception as e:\n" +
+        "    out['data'] = f'error: {e}'\n" +
+        "print(json.dumps(out))",
+      modelDir,
+    ],
+    { encoding: "utf8", timeout: 120000 }
+  );
+  let info = {};
+  try {
+    info = JSON.parse(probe.stdout.trim());
+  } catch {
+    console.log(`依赖与数据探测失败：${(probe.stderr || "").trim().split("\n").pop() ?? ""}`);
+    return;
+  }
+  console.log(info.deps === "ok" ? "推理依赖：✅ pandas/xgboost/sklearn/joblib/pyarrow" : `推理依赖：❌ ${info.deps}（安装见 references/model-guide.md）`);
+  if (info.resultsRows) {
+    const ageDays = Math.round((Date.now() - Date.parse(info.cutoff)) / 86400000);
+    console.log(`赛果数据：✅ ${info.resultsRows} 行，截止 ${info.cutoff}（${ageDays} 天前${ageDays > 60 ? "，超 60 天 → 模型证据整体失效，先刷新数据" : ""}）`);
+  } else console.log("赛果数据：❌ 缺 data/processed/results_clean.parquet（跑上游 src/data_cleaning.py 生成）");
+  console.log(
+    info.ratingsRows == null
+      ? "MCMC 评级：未知（数据探测失败）"
+      : info.ratingsRows
+        ? `MCMC 评级：✅ ${info.ratingsRows} 行（完整模式）`
+        : "MCMC 评级：⚠ 空（降级模式·无MCMC——模型质量下降，模型锚单独 ≤4pp 保守红线生效；升级步骤见 references/model-guide.md 可选章节）"
+  );
+}
+
+async function runModel() {
+  if (hasFlag("--doctor")) return runModelDoctor();
+  const date = arg("--date", beijingDate());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) die("--date 需要 YYYY-MM-DD 格式");
+  const dataPath = arg("--data", `./sporttery-matches-${date}.json`);
+  const outFile = arg("--out") ?? `./sporttery-model-${date}.json`;
+  const divergencePp = Number(arg("--divergence-pp", 8));
+  if (!Number.isFinite(divergencePp) || divergencePp <= 0 || divergencePp >= 50)
+    die("--divergence-pp 必须在 0~50 之间（pp）");
+  const devigMethod = String(arg("--devig", "shin")).toLowerCase();
+  if (!["shin", "proportional"].includes(devigMethod))
+    die("--devig 只支持 shin 或 proportional");
+
+  const data = loadJson(dataPath, "赛事数据");
+  const intlMatches = (data.matches ?? []).filter((m) => m.intl && !m.screen?.skip);
+  if (!intlMatches.length) {
+    console.log("本日没有待筛查的国际赛场次（⚑国际赛）——模型锚跳过，Step 4 照常执行。");
+    return;
+  }
+  const modelDir = resolveModelDir();
+  const pyExe = findModelPython(modelDir);
+  const bridge = path.join(MODEL_DIR, "intl_bridge.py");
+
+  const req = {
+    businessDate: data.businessDate ?? date,
+    divergencePp,
+    matches: intlMatches.map((m) => {
+      const fair = m.had ? poolFair(m.had, devigMethod) : null;
+      return {
+        matchNumStr: m.matchNumStr,
+        home: m.home,
+        away: m.away,
+        league: m.league,
+        tournament: INTL_LEAGUES.byLeague[m.league]?.tournament ?? "Friendly",
+        neutral: INTL_LEAGUES.byLeague[m.league]?.neutralDefault ?? false,
+        goalLine: m.hhad?.goalLine ?? null,
+        pMkt: fair ? { h: fair.h, d: fair.d, a: fair.a } : null,
+      };
+    }),
+  };
+
+  const res = spawnSync(
+    pyExe,
+    ["-I", bridge, "--model-dir", modelDir, "--out", outFile, "--divergence-pp", String(divergencePp)],
+    { input: JSON.stringify(req), encoding: "utf8", timeout: 300000, maxBuffer: 64 * 1024 * 1024 }
+  );
+  if (res.error) die(`模型桥接执行失败：${res.error.message}`);
+  if (res.stderr?.trim()) console.error(res.stderr.trim());
+  if (res.status !== 0)
+    die(
+      `模型桥接退出码 ${res.status}，未生成模型锚报告。` +
+        "常见原因：推理依赖缺失 / parquet 未生成（references/model-guide.md）——或注明「模型锚不可用」继续流程"
+    );
+  let report;
+  try {
+    report = JSON.parse(res.stdout);
+  } catch {
+    die("模型桥接输出不是合法 JSON（详见上方 stderr）");
+  }
+  fs.writeFileSync(outFile, JSON.stringify(report, null, 2), "utf8");
+
+  const modeLabel =
+    report.ratingsMode === "mcmc" ? "完整评级(MCMC)" : "降级(无MCMC·质量下降)";
+  const cutoffAge = Number.isFinite(report.stalenessDays) ? `，距今 ${report.stalenessDays} 天` : "";
+  console.log(`\n== 模型锚（Match_Prediction｜${modeLabel}｜数据截止 ${report.datasetCutoff ?? "?"}${cutoffAge}｜分歧阈值 ${divergencePp}pp） ==`);
+  if (!report.evidenceValid)
+    console.log(
+      `❌ 数据过期：数据集截止早于业务日超过 ${report.stalenessLimitDays} 天 → 全部模型证据失效（calc 会拒收），先刷新数据（见 model-guide.md）`
+    );
+  if (report.degraded)
+    console.log(
+      "⚠ 降级模式：未安装 MCMC 评级，模型质量明显下降——模型锚只作研究指引与 ≤4pp 印证；是否真有增益由复盘 calibrate 的「模型锚分组」回答"
+    );
+  const fmtP = (p) => (p == null ? "-" : `${(p.h * 100).toFixed(1)}/${(p.d * 100).toFixed(1)}/${(p.a * 100).toFixed(1)}%`);
+  console.log(
+    "编号".padEnd(9) +
+      "联赛".padEnd(7) +
+      "对阵".padEnd(22) +
+      "模型 胜/平/负".padEnd(19) +
+      "市场公允 胜/平/负".padEnd(19) +
+      "最大分歧".padEnd(9) +
+      "主赢2+/恰赢1".padEnd(15) +
+      "置信/标注"
+  );
+  const divergent = [];
+  for (const m of intlMatches) {
+    const e = report.matches?.[m.matchNumStr];
+    if (!e) continue;
+    const refs = e.marginRefs ?? {};
+    const tags = [];
+    if (e.divergent) tags.push("★分歧");
+    if (e.confidence === "low") tags.push("⚠低置信");
+    if (e.pMkt == null) tags.push("无市场公允");
+    if (e.divergent) divergent.push(e);
+    console.log(
+      m.matchNumStr.padEnd(9) +
+        (m.league ?? "").padEnd(7) +
+        `${m.home} vs ${m.away}`.padEnd(22) +
+        fmtP(e.pModel).padEnd(19) +
+        fmtP(e.pMkt).padEnd(19) +
+        (e.divergence ? `${e.divergence.maxAbs >= 0 ? "+" : ""}${e.divergence.maxAbs.toFixed(1)}pp` : "-").padEnd(9) +
+        `${(refs.pHomeWin2Plus != null ? (refs.pHomeWin2Plus * 100).toFixed(1) : "-")}%/${refs.pHomeWinExactly1 != null ? (refs.pHomeWinExactly1 * 100).toFixed(1) : "-"}%`.padEnd(15) +
+        tags.join(" ")
+    );
+  }
+  for (const u of report.unmapped ?? [])
+    console.log(`⛔ ${u.matchNumStr} ${u.home} vs ${u.away}：${u.reason}`);
+  for (const er of report.errors ?? [])
+    console.log(`⚠ ${er.matchNumStr}：模型预测失败（${er.error}）`);
+  if (divergent.length)
+    console.log(
+      `\n★分歧 ${divergent.length} 场（模型与市场差 ≥${divergencePp}pp）：值得优先深查——模型不知道征召/伤停/大名单等阵容信息，分歧常由这些解释（模型指出"哪里值得查"，检索解释"为什么"）。分歧本身不是 evidence，不能直接填 dev`
+    );
+  if (report.gridNote) console.log(`净胜球参考口径：${report.gridNote}；封顶与铁律全部不变。`);
+  console.log(
+    `\n== 规范证据行（引用模型锚必须逐字复制整行进 picks.json 的 evidence；calc 做字节级校验） ==\n` +
+      `保守红线：模型锚单独最多支撑 dev +${MODEL_ANCHOR_CAP_PP}pp（够不到 +8% 铁线，永不单独出票）；更高偏离必须有真实 URL 证据作主项，模型行只能作印证`
+  );
+  for (const m of intlMatches) {
+    const e = report.matches?.[m.matchNumStr];
+    if (e) console.log(`${m.matchNumStr}：${e.evidenceText}`);
+  }
+  console.log(`\n模型锚报告已写入：${outFile}（calc 加 --model ${outFile} 启用校验与快照记录）`);
 }
 
 // ---------------- lessons ----------------
@@ -1050,6 +1314,17 @@ async function runCalc() {
     die("calc 需要 --data <matches.json> 和 --picks <picks.json>");
   const data = loadJson(dataPath, "赛事数据");
   const input = loadJson(picksPath, "候选");
+  // 模型锚报告（可选）：--model 指向 model 子命令写出的 sporttery-model-<业务日>.json。
+  // 引用 model:// 证据的候选会被逐字校验规范证据行 + 保守上限（模型锚单独 ≤4pp）
+  const modelPathArg = arg("--model");
+  let modelReport = null;
+  let modelByNum = new Map();
+  if (modelPathArg) {
+    modelReport = loadJson(modelPathArg, "模型锚报告");
+    if (modelReport.ratingsMode == null || modelReport.matches == null)
+      die("--model 指向的文件不是 model 子命令写出的模型锚报告");
+    modelByNum = new Map(Object.entries(modelReport.matches ?? {}));
+  }
   const mode = recommendationMode();
   const dailyRequired = mode === "daily-required";
   const starLimit = dailyRequired ? 1 : MAX_STAR;
@@ -1441,6 +1716,53 @@ async function runCalc() {
         return false;
       }
     });
+    // 模型锚证据（model:// 引用，v1.17.0）：必须逐字复制 model 子命令输出的规范证据行，
+    // 并通过报告一致性 / 数据新鲜度 / 置信度校验；保守上限：模型锚单独最多支撑 dev +4pp
+    let modelAnchor = null;
+    const modelItems = evItems.filter((item) => MODEL_REF_RE.test(item.text));
+    if (modelItems.length > 1) {
+      reject("同一条候选最多引用一条 model:// 模型锚证据");
+      continue;
+    }
+    if (modelItems.length === 1) {
+      const ref = modelItems[0].text.match(MODEL_REF_RE)?.[0];
+      const [refFile, refNum] = ref.slice("model://".length).split("#");
+      const entry = modelByNum.get(refNum);
+      let modelFail = null;
+      if (!modelReport)
+        modelFail = "引用了 model:// 模型锚证据但 calc 未加 --model <模型锚报告>（model 子命令写出的 sporttery-model-<业务日>.json）";
+      else if (refFile !== path.basename(modelPathArg))
+        modelFail = `model:// 引用的报告 ${refFile} 与 --model ${path.basename(modelPathArg)} 不一致`;
+      else if (refNum !== p.matchNumStr)
+        modelFail = `model:// 引用的场次编号 ${refNum} 与本候选 ${p.matchNumStr} 不一致`;
+      else if (!entry)
+        modelFail = `model:// 引用的场次 ${refNum} 不在模型锚报告里（未跑 model / 已被映射拒收 / 编号不符）`;
+      else if (modelItems[0].text.trim() !== String(entry.evidenceText).trim())
+        modelFail =
+          "模型锚证据必须逐字复制 model 子命令输出的规范证据行（calc 字节级比对）——严禁手写、改数字或改措辞；需要不同口径就重跑 model 子命令";
+      else if (modelReport.evidenceValid === false)
+        modelFail = `模型锚数据过期（数据集截止 ${modelReport.datasetCutoff}，早于业务日超过 ${modelReport.stalenessLimitDays} 天）→ 模型证据整体失效，先按 references/model-guide.md 刷新赛果数据`;
+      else if (entry.confidence === "low")
+        modelFail = `模型锚低置信（${(entry.notes ?? []).join("；")}）→ 不得作为 evidence（上游模型对低样本/过期数据的输出不可靠）`;
+      if (modelFail) {
+        reject(modelFail);
+        continue;
+      }
+      modelAnchor = {
+        ref,
+        ratingsMode: modelReport.ratingsMode,
+        degraded: modelReport.degraded === true,
+        pModel: entry.pModel,
+        pMkt: entry.pMkt,
+        goalLine: entry.goalLine,
+        hhadGrid: entry.hhadGrid,
+        divergenceMaxAbs: entry.divergence?.maxAbs ?? null,
+        divergent: entry.divergent === true,
+        soleBasis: false,
+        evidenceText: entry.evidenceText,
+      };
+    }
+    rec.modelAnchor = modelAnchor;
     rec.reason = reason;
     rec.risk = typeof p.risk === "string" ? p.risk.trim() : "";
     if (p.veto === true || (p.strength != null && !["weak", "normal", "strong"].includes(p.strength))) {
@@ -1448,10 +1770,18 @@ async function runCalc() {
       continue;
     }
     if (dev > 1e-9 && !validEv.length) {
-      reject(
-        `dev=+${(dev * 100).toFixed(1)}pp 但没有可核验的 evidence：每条需写成「[官方]/[媒体]/[数据] YYYY-MM-DD 一句话事实 https://来源链接」（日期不得晚于今天）。盘口/赔率结构本身不是证据；检索不到实质信息就不要提交该场`
-      );
-      continue;
+      if (modelAnchor && dev <= MODEL_ANCHOR_CAP_PP / 100 + 1e-9) {
+        // 保守规则：模型锚单独最多支撑 +4pp——够不到 +8% 铁线，永远不可能只靠模型出票；
+        // 这类候选仅归档进快照供复盘校准，模型锚分组会回答"模型到底有没有增益"
+        modelAnchor.soleBasis = true;
+      } else {
+        reject(
+          modelAnchor
+            ? `dev=+${(dev * 100).toFixed(1)}pp 超过模型锚单独支撑上限 +${MODEL_ANCHOR_CAP_PP}pp 且没有真实 URL 证据：模型锚只能作印证项，主项必须是可核验的「[官方]/[媒体]/[数据] YYYY-MM-DD 一句话事实 https://来源链接」（保守红线：模型大概率不比市场准，永远不可能只靠模型出票）`
+            : `dev=+${(dev * 100).toFixed(1)}pp 但没有可核验的 evidence：每条需写成「[官方]/[媒体]/[数据] YYYY-MM-DD 一句话事实 https://来源链接」（日期不得晚于今天）。盘口/赔率结构本身不是证据；检索不到实质信息就不要提交该场`
+        );
+        continue;
+      }
     }
     // 拒收后改写证据日期重提：同一场、同一来源链接此前随被拒收的候选提交过，这次日期变晚了
     const redated = evItems
@@ -1609,6 +1939,10 @@ async function runCalc() {
     const fresh = validEv.filter((item) => item.date >= addDays(today, -2));
     rec.strength = p.strength ?? (fresh.some((item) => item.src === "official") ||
       new Set(fresh.map((item) => new URL(item.url).hostname)).size >= 2 ? "normal" : "weak");
+    if (dailyRequired && modelAnchor?.soleBasis) {
+      reject("模型锚单独不构成每日模式可提交的盘外证据（须有真实 URL 证据作主项）——本候选仅归档进快照供复盘校准，不进 A/B/C");
+      continue;
+    }
     if (dailyRequired && (!fresh.length || devWarn || !(pUsed > pMkt) || !Number.isFinite(ev))) {
       reject(devWarn || "每日模式缺少近三日有效证据或正向采信偏离");
       continue;
@@ -1691,6 +2025,15 @@ async function runCalc() {
   console.log(
     `证据时效：证据日期比开盘日早不超过 ${openGraceDays} 天的，按开盘以来的盘口走势核对（--open-grace-days 可调）；更早的视为初盘已定价`
   );
+  if (modelReport) {
+    console.log(
+      `模型锚：${path.basename(modelPathArg)}（${modelReport.ratingsMode === "mcmc" ? "完整评级" : "降级·无MCMC"}｜数据截止 ${modelReport.datasetCutoff ?? "?"}｜数据${modelReport.evidenceValid ? "有效" : "过期失效"}）——模型证据单独最多支撑 dev +${MODEL_ANCHOR_CAP_PP}pp，永不单独出票；分歧只是深查指引`
+    );
+    if (modelReport.degraded)
+      console.log(
+        "⚠ 模型为降级模式（无 MCMC 评级）：质量明显下降，模型锚仅作研究指引与印证；升级见 references/model-guide.md 可选章节"
+      );
+  }
   if (lessonsRead)
     console.log(
       `已读经验教训：${lessonsRead.total} 份（有效 ${lessonsRead.active} 份，已失效/替换 ${lessonsRead.retired} 份；最近一份 ${lessonsRead.latest}；${lessonsRead.mode === "compact" ? "行动清单" : "全文"}模式，读取于 ${String(lessonsRead.readAt).slice(0, 16)}）——报告头部「已读经验教训」一行照此填写`
@@ -1777,6 +2120,17 @@ async function runCalc() {
           `｜变盘 ${e.mv.changes} 次，最近 ${e.mv.lastChangeAt.slice(5, 16)}`
       );
     if (e.devWarn) console.log(`   ⚠ ${e.devWarn}`);
+    if (e.rec?.modelAnchor) {
+      const ma = e.rec.modelAnchor;
+      console.log(
+        `   模型锚：模型胜平负 ${(ma.pModel.h * 100).toFixed(1)}/${(ma.pModel.d * 100).toFixed(1)}/${(ma.pModel.a * 100).toFixed(1)}%` +
+          (ma.pMkt
+            ? ` vs 市场公允 ${(ma.pMkt.h * 100).toFixed(1)}/${(ma.pMkt.d * 100).toFixed(1)}/${(ma.pMkt.a * 100).toFixed(1)}%`
+            : "") +
+          `，最大分歧 ${ma.divergenceMaxAbs != null ? signed(ma.divergenceMaxAbs) + "pp" : "-"}` +
+          `${ma.degraded ? "（降级·无MCMC）" : ""}${ma.soleBasis ? "——本候选仅由模型锚支撑（≤4pp），只作研究归档，不构成推荐依据" : ""}`
+      );
+    }
     console.log(`   理由：${e.reason}`);
   }
   for (const r of rejected) {
@@ -2539,6 +2893,46 @@ function runCalibrate() {
     "→ 正路组实际命中长期低于市场预期，或等注 ROI 明显差于其他组：放宽的 EV 线没有兑现，--fav-min-ev 调回 0.08 关闭通道；逆正路组跑输则维持 --anti-fav-gate on。"
   );
 
+  // 模型锚分组（v1.17.0）：引用 model:// 模型证据的候选 vs 其余。
+  // 模型大概率不比市场准（上游自述收盘赔率最强），模型锚是否真有增益只能由赛果回答：
+  // 含锚组的等注 ROI / 实际命中长期跑输"其余"，或方向 Brier 上模型持续劣于市场公允 →
+  // 收紧（MODEL_ANCHOR_CAP_PP 下调）或停用模型证据
+  const modelS = samples.filter((s) => s.modelAnchor);
+  if (modelS.length) {
+    const others = samples.filter((s) => !s.modelAnchor);
+    console.log(
+      "\n模型锚分组（引用 model:// 模型证据的候选 vs 其余；模型锚单独 ≤4pp 保守红线，本组长期跑输就收紧或停用）："
+    );
+    for (const [label, list] of [["含模型锚", modelS], ["其余候选", others]]) {
+      if (!list.length) {
+        console.log(`  ${label}：n=0`);
+        continue;
+      }
+      console.log(
+        `  ${label}：n=${list.length} 实际命中 ${sum(list, (s) => s.hit)}（${hitRate(list)}）｜市场预期 ${sum(list, (s) => s.pMkt).toFixed(1)}｜采信预期 ${sum(list, (s) => s.pUsed).toFixed(1)}｜等注ROI ${roi(list)}`
+      );
+    }
+    // 方向 Brier：模型 p（胜平负方向直取；让球方向按模型净胜球覆盖）vs 市场公允 vs 采信
+    const modelPForPick = (s) => {
+      const ma = s.modelAnchor;
+      if (!ma?.pModel) return null;
+      if (s.pool === "had") return ma.pModel[s.pick];
+      if (!ma.hhadGrid) return null;
+      return s.pick === "h" ? ma.hhadGrid.homeCover : s.pick === "d" ? ma.hhadGrid.push : ma.hhadGrid.awayCover;
+    };
+    const withP = modelS.filter((s) => modelPForPick(s) != null);
+    if (withP.length) {
+      const brierOf = (key, list) => sum(list, (s) => (s[key] - s.hit) ** 2) / list.length;
+      const brierModel = sum(withP, (s) => (modelPForPick(s) - s.hit) ** 2) / withP.length;
+      const brierMkt = brierOf("pMkt", withP);
+      const brierUsed = brierOf("pUsed", withP);
+      console.log(
+        `  方向 Brier（n=${withP.length}）：模型 ${brierModel.toFixed(3)} vs 市场公允 ${brierMkt.toFixed(3)} vs 采信 ${brierUsed.toFixed(3)}` +
+          `——模型持续劣于市场公允 = 模型锚没有真实增益，收紧或停用；模型优于市场且采信不劣化 = 才值得保留`
+      );
+    }
+  }
+
   // 串关层面：实际命中率 vs 预测命中率（用户真正买的是串关）
   if (parlays.length) {
     console.log("\n串关层面（快照中的组合 × 实际赛果）：");
@@ -2679,6 +3073,8 @@ const failAsync = (e) => {
 };
 if (cmd === "fetch") {
   fetchMatches().catch(failAsync);
+} else if (cmd === "model") {
+  runModel().catch(failAsync);
 } else if (cmd === "calc") {
   runCalc().catch(failAsync);
 } else if (cmd === "results") {
@@ -2691,7 +3087,9 @@ if (cmd === "fetch") {
   console.log(
     "用法（fetch / calc 支持 --mode daily-required|strict，默认 daily-required）：\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history] [--show-skipped] [--devig shin|proportional] [--shrink 0.7] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-ev 0.08] [--fav-min-ev 0.04] [--fav-min-fair 0.6]\n" +
-      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]\n" +
+      "  node sporttery_2c1.mjs model --data FILE [--date YYYY-MM-DD] [--out FILE] [--divergence-pp 8] [--model-dir DIR] [--doctor] [--devig shin|proportional]\n" +
+      "      （国际赛模型锚：分歧筛查 + 净胜球参考 + 受限[数据]类证据；--doctor 检查模型环境）\n" +
+      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1] [--model FILE]\n" +
       "  node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE [--matches FILE ...]\n" +
       "  node sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FILE]\n" +
