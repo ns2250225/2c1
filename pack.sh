@@ -17,28 +17,13 @@ OUTPUT_DIR="${1:-$(dirname "$SCRIPT_DIR")}"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
 ZIP_FILE="$OUTPUT_DIR/$SKILL_NAME-v$SKILL_VERSION.zip"
 
-RUNTIME=(scripts/sporttery_2c1.mjs scripts/model/intl_bridge.py scripts/model/club_poisson.py scripts/model/teams_zh2en.json scripts/model/clubs_zh2en.json scripts/model/leagues_zh2en.json)
+RUNTIME=(scripts/sporttery_2c1.mjs scripts/model/model_bridge.py scripts/model/club_poisson.py scripts/model/clubs_zh2en.json scripts/model/leagues_zh2en.json)
 shopt -s nullglob
-# 内置模型快照（Match_Prediction 推理子集，CC0；UPSTREAM.md 记录来源与打包时点）
-VENDOR=(
-  scripts/model/vendor/src/predict.py
-  scripts/model/vendor/src/features.py
-  scripts/model/vendor/src/train_xgboost.py
-  scripts/model/vendor/src/seed_ensemble.py
-  scripts/model/vendor/models/xgb_1x2_calibrated.joblib
-  scripts/model/vendor/models/encoders.joblib
-  scripts/model/vendor/models/xgb_home_goals.json
-  scripts/model/vendor/models/xgb_away_goals.json
-  scripts/model/vendor/data/processed/results_clean.parquet
-  scripts/model/vendor/data/processed/mcmc_ratings.parquet
-  scripts/model/vendor/LICENSE
-  scripts/model/vendor/UPSTREAM.md
-)
 REFS=(references/fallback-report.md references/methodology.md references/review-calibrate.md references/model-guide.md)
 LESSONS=(lessons/*.md)
 EXAMPLE=examples/picks.example.json
 [ "${#REFS[@]}" -gt 0 ] && [ "${#LESSONS[@]}" -gt 0 ] || fail '没有参考文档或经验教训'
-INCLUDES=(SKILL.md README.md "${RUNTIME[@]}" "${VENDOR[@]}" "${REFS[@]}" "${LESSONS[@]}" "$EXAMPLE")
+INCLUDES=(SKILL.md README.md "${RUNTIME[@]}" "${REFS[@]}" "${LESSONS[@]}" "$EXAMPLE")
 for item in "${INCLUDES[@]}"; do
   [ -f "$item" ] && [ ! -L "$item" ] || fail "缺少或不允许打包 $item"
 done
@@ -55,24 +40,18 @@ for script in "${RUNTIME[@]}"; do
             || echo "（未检测到 python，跳过 $script 语法检查）" ;;
   esac
 done
-# 映射表完整性：队名映射不得含空值，联赛表按 kind 校验（intl 需 tournament+neutralDefault，club 需 base）
+# 映射表完整性：俱乐部映射不得含空值，联赛表 club 项需 base，_intlNames 为字符串数组
 node -e "
 const fs = require('fs');
-const tm = JSON.parse(fs.readFileSync('scripts/model/teams_zh2en.json', 'utf8'));
-const keys = Object.keys(tm).filter((k) => !k.startsWith('_'));
-if (!keys.length || keys.some((k) => typeof tm[k] !== 'string' || !tm[k].trim())) { console.error('teams_zh2en.json 存在空映射'); process.exit(1); }
 const cm = JSON.parse(fs.readFileSync('scripts/model/clubs_zh2en.json', 'utf8'));
 const ckeys = Object.keys(cm).filter((k) => !k.startsWith('_'));
 if (!ckeys.length || ckeys.some((k) => typeof cm[k] !== 'string' || !cm[k].trim())) { console.error('clubs_zh2en.json 存在空映射'); process.exit(1); }
 const lg = JSON.parse(fs.readFileSync('scripts/model/leagues_zh2en.json', 'utf8'));
 for (const [k, v] of Object.entries(lg)) {
   if (k.startsWith('_')) continue;
-  if ((v.kind ?? 'intl') === 'intl') {
-    if (typeof v.tournament !== 'string' || !v.tournament || typeof v.neutralDefault !== 'boolean') { console.error('leagues_zh2en.json intl 项不完整: ' + k); process.exit(1); }
-  } else if (v.kind === 'club') {
-    if (typeof v.base !== 'string' || !v.base) { console.error('leagues_zh2en.json club 项不完整: ' + k); process.exit(1); }
-  } else { console.error('leagues_zh2en.json kind 非法: ' + k); process.exit(1); }
+  if (v.kind !== 'club' || typeof v.base !== 'string' || !v.base) { console.error('leagues_zh2en.json club 项不完整: ' + k); process.exit(1); }
 }
+if (!Array.isArray(lg._intlNames) || !lg._intlNames.length || lg._intlNames.some((x) => typeof x !== 'string')) { console.error('_intlNames 必须为非空字符串数组'); process.exit(1); }
 "
 TESTS=(tests/*.test.mjs)
 [ "${#TESTS[@]}" -gt 0 ] || fail '没有回归测试'
@@ -147,11 +126,9 @@ fi
 diff -qr "$STAGE/$SKILL_NAME" "$STAGE/verified/$SKILL_NAME"
 HELP="$(node "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs")"
 [[ "$HELP" == *'--mode daily-required|strict'* ]] || fail '归档入口缺少推荐模式'
-grep -Fq 'intl_bridge.py' "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs" || fail '归档缺少模型锚桥接接入'
-[ -f "$STAGE/verified/$SKILL_NAME/scripts/model/intl_bridge.py" ] || fail '归档缺少 intl_bridge.py'
-for vendorFile in "${VENDOR[@]}"; do
-  [ -f "$STAGE/verified/$SKILL_NAME/$vendorFile" ] || fail "归档缺少内置模型文件 $vendorFile"
-done
+grep -Fq 'model_bridge.py' "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs" || fail '归档缺少模型锚桥接接入'
+[ -f "$STAGE/verified/$SKILL_NAME/scripts/model/model_bridge.py" ] || fail '归档缺少 model_bridge.py'
+[ ! -d "$STAGE/verified/$SKILL_NAME/scripts/model/vendor" ] || fail '归档不应包含 vendor（国际赛 ML 已移除）'
 for doc in SKILL.md README.md; do
   grep -Fq 'daily-required' "$STAGE/verified/$SKILL_NAME/$doc" || fail "$doc 缺少每日模式说明"
 done

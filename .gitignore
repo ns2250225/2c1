@@ -9,8 +9,6 @@ scripts/model/model-path.local.json
 
 # 上游模型仓库的本地克隆与运行产物
 _external/
-# 内置模型快照里的运行环境（模型文件本身入库，venv 不入库）
-scripts/model/vendor/.venv/
 __pycache__/
 picks.json
 sporttery-matches-*.json

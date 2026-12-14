@@ -2,9 +2,9 @@
 // 竞彩足球 2串1 · 正EV + 凯利仓位 工具脚本
 //
 // fetch    : 从竞彩网官方 API 抓取指定业务日的可售赛事（固定奖金 + 赔率变动历史；国际赛场次打 ⚑国际赛 标记）
-// model    : 模型锚桥接：国际赛（Match_Prediction ML）+ 俱乐部（联赛基准泊松，改编自
-//            MattCheng23/football-analysis MIT 代码）；输出分歧、净胜球参考、规范证据行
-//            （model:// 引用，calc --model 字节级校验）；模型锚单独最多支撑 dev +4pp
+// model    : 俱乐部泊松模型锚（λ 公式改编自 MattCheng23/football-analysis MIT 代码）：
+//            模型概率 vs 市场公允分歧、净胜球参考、规范证据行（model:// 引用，
+//            calc --model 字节级校验）；模型锚单独最多支撑 dev +4pp
 // calc     : 按"每场EV>+8%、不同联赛、凯利仓位减半"三条铁律评估候选、生成 2串1 组合
 // results  : 从竞彩网官方 API 抓取指定业务日的赛果与收盘固定奖金
 // calibrate: 用实际赛果校准判断质量（Brier/命中数/串关命中率/经验 λ/CLV/分池 ROI/模型锚分组）
@@ -44,32 +44,34 @@ const HTTP_HEADERS = {
   Referer: "https://www.sporttery.cn/",
 };
 
-// ---------------- 国际赛模型锚（Match_Prediction 桥接，v1.17.0） ----------------
-// 模型只覆盖国家队比赛（数据集 = 2002+ 男足国家队 A 级赛），俱乐部赛事日完全休眠。
-// 定位：分歧筛查指引 + 净胜球定量参考 + 受限 [数据] 类证据——模型大概率不比市场准
-// （上游 FINDINGS 自述庄家收盘赔率是最强预测器），因此模型证据单独最多支撑 dev
-// +4pp（够不到 +8% 铁线），永远不可能只靠模型出票；真实增益由 calibrate 的模型
-// 锚分组用赛果回答，长期跑输就收紧或停用。
+// ---------------- 俱乐部泊松模型锚（football-analysis 桥接，v1.19.0；v1.20.0 起为唯一锚） ----------------
+// λ 公式改编自 MattCheng23/football-analysis（MIT 代码，含署名）；基准/xG 数据为其
+// 内容材料（保留所有权利），运行时引用 + 本地缓存 + 报告内署名，不入库。
+// 定位：分歧筛查指引 + 净胜球定量参考 + 受限 [数据] 类证据——模型大概率不比市场准，
+// 模型证据单独最多支撑 dev +4pp（够不到 +8% 铁线），永远不可能只靠模型出票；
+// 纯基准/近似参数/映射缺失的锚为低置信（仅研究参考）；真实增益由 calibrate 的
+// 模型锚分组用赛果回答，长期跑输就收紧或停用。
 const MODEL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "model");
 const MODEL_ANCHOR_CAP_PP = 4; // 模型锚单独支撑的偏离上限（pp），保守红线
 const MODEL_REF_RE = /model:\/\/[^\s"'<>）】]+/;
 
-function loadIntlLeagues() {
+function loadModelLeagues() {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(MODEL_DIR, "leagues_zh2en.json"), "utf8"));
     const byLeague = {};
-    for (const [k, v] of Object.entries(raw)) if (!k.startsWith("_")) byLeague[k] = v;
-    // kind 缺省按 intl 处理（兼容 v1.17/v1.18 的平面结构）；club = 联赛基准泊松锚
-    const intl = new Set(
-      Object.keys(byLeague).filter((k) => (byLeague[k].kind ?? "intl") === "intl")
-    );
-    const club = new Set(Object.keys(byLeague).filter((k) => byLeague[k].kind === "club"));
-    return { byLeague, leagueSet: intl, clubSet: club };
+    for (const [k, v] of Object.entries(raw)) {
+      if (!k.startsWith("_") && v.kind === "club") byLeague[k] = v;
+    }
+    return {
+      byLeague,
+      clubSet: new Set(Object.keys(byLeague)),
+      intlNames: new Set(Array.isArray(raw._intlNames) ? raw._intlNames : []),
+    };
   } catch {
-    return { byLeague: {}, leagueSet: new Set(), clubSet: new Set() };
+    return { byLeague: {}, clubSet: new Set(), intlNames: new Set() };
   }
 }
-const INTL_LEAGUES = loadIntlLeagues();
+const MODEL_LEAGUES = loadModelLeagues();
 
 // 凯利值 -> 仓位铁律表（源自帖子，脚本取区间中值执行）
 const KELLY_TABLE = [
@@ -578,7 +580,7 @@ async function fetchMatches() {
         awayRank: m.awayRank ?? "",
         had: hasPrice(had) ? had : null,
         hhad: hasPrice(hhad) ? hhad : null,
-        intl: INTL_LEAGUES.leagueSet.has(m.league ?? ""),
+        intl: MODEL_LEAGUES.intlNames.has(m.league ?? ""),
         history: null,
       };
       item.screen = screenMatchFeasibility(item, screenOpts);
@@ -698,13 +700,13 @@ async function fetchMatches() {
   }
 
   const intlActive = activeMatches.filter((m) => m.intl);
-  const clubActive = activeMatches.filter((m) => !m.intl && INTL_LEAGUES.clubSet.has(m.league));
+  const clubActive = activeMatches.filter((m) => !m.intl && MODEL_LEAGUES.clubSet.has(m.league));
   if (intlActive.length || clubActive.length) {
     const lines = [];
     if (intlActive.length)
-      lines.push(`⚑ 国际赛 ${intlActive.length} 场（${intlActive.map((m) => `${m.matchNumStr} ${m.home}vs${m.away}`).join("；")}）`);
+      lines.push(`⚑ 国际赛 ${intlActive.length} 场（${intlActive.map((m) => `${m.matchNumStr} ${m.home}vs${m.away}`).join("；")}）——无模型锚，检索注意征召/大名单视角`);
     if (clubActive.length)
-      lines.push(`⚽ 俱乐部锚 ${clubActive.length} 场（${[...new Set(clubActive.map((m) => m.league))].join("、")}——联赛基准泊松，无需标记）`);
+      lines.push(`⚽ 俱乐部泊松锚 ${clubActive.length} 场（${[...new Set(clubActive.map((m) => m.league))].join("、")}）`);
     console.log(
       `\n${lines.join("\n")}` +
         `\n  → Step 2.5 建议：node ${path.basename(SELF)} model --data ${outFile} 获取模型锚（分歧筛查指引 + 受限[数据]类证据）。依赖未装时按 references/model-guide.md 安装；不装则如实注明「模型锚不可用」继续流程`
@@ -755,60 +757,26 @@ async function fetchMatches() {
   }
 }
 
-// ---------------- model（国际赛模型锚） ----------------
-// Match_Prediction（国家队 1X2/期望进球模型，数据集 martj42 2002+）桥接：
-// 产出 sporttery-model-<业务日>.json，含每场模型概率 vs 市场公允的分歧、净胜球
+// ---------------- model（俱乐部泊松模型锚） ----------------
+// λ = 联赛攻防基准 × 状态指数 × 主场系数 → 泊松网格（公式改编自
+// MattCheng23/football-analysis 的 MIT 代码 poisson_predict.py V10.36，含署名；
+// 基准/xG 数据为其内容材料，运行时引用 + 本地缓存 + 报告内署名，不入库）。
+// 产出 sporttery-model-<业务日>.json：每场模型概率 vs 市场公允的分歧、净胜球
 // 泊松参考、置信度与规范证据行（picks.json 引用时必须逐字复制，calc 字节级校验）。
-// 模型锚定位：研究指引 + 受限 [数据] 类证据；不改变任何封顶与铁律。
+// 纯 Python 标准库即可运行（无第三方依赖）；不改变任何封顶与铁律。
 
-function resolveModelDir({ quiet = false } = {}) {
-  const fromArg = arg("--model-dir");
-  const fromEnv = process.env.SPORTTERY_MODEL_DIR;
-  let fromLocal = null;
-  try {
-    fromLocal = JSON.parse(
-      fs.readFileSync(path.join(MODEL_DIR, "model-path.local.json"), "utf8")
-    ).modelDir;
-  } catch {}
-  // 打包版兜底：技能自带的内置模型快照（scripts/model/vendor，随包分发）——
-  // 装好 Python 依赖即可运行，无需外部 Match_Prediction 目录
-  const vendored = path.join(MODEL_DIR, "vendor");
-  const candidates = [fromArg, fromEnv, fromLocal, vendored].filter(Boolean).map((d) =>
-    path.resolve(String(d))
-  );
-  const dir = candidates.find((d) => fs.existsSync(path.join(d, "src", "predict.py")));
-  if (!dir && !quiet)
-    die(
-      "模型环境未定位（Match_Prediction 目录）。任一方式配置后重试：\n" +
-        "  1) model 子命令加 --model-dir <Match_Prediction目录>\n" +
-        "  2) 环境变量 SPORTTERY_MODEL_DIR=<Match_Prediction目录>\n" +
-        `  3) 在 ${path.join(MODEL_DIR, "model-path.local.json")} 写 {"modelDir": "<目录>"}（本地配置，不会打包）\n` +
-        `  4) 使用技能内置模型快照：在 ${vendored} 下建 .venv 并装推理依赖（references/model-guide.md）\n` +
-        "  环境搭建见 references/model-guide.md；未配置时在报告注明「模型锚不可用」继续流程"
-    );
-  return dir ?? null;
-}
-
-function findModelPython(modelDir) {
-  const venv = [
-    path.join(modelDir, ".venv", "Scripts", "python.exe"), // venv (Windows)
-    path.join(modelDir, ".venv", "python.exe"), // conda env 前缀布局
-    path.join(modelDir, ".venv", "bin", "python"), // venv (Unix)
-  ].find((p) => fs.existsSync(p));
-  if (venv) return venv;
-  console.log("⚠ 模型目录下未找到 .venv，回退系统 python（依赖缺失时桥接会明确报错）");
-  return "python";
+function findPython() {
+  const probe = spawnSync("python", ["-c", "print('ok')"], { encoding: "utf8", timeout: 15000 });
+  if (probe.status === 0 && String(probe.stdout).includes("ok")) return "python";
+  const probe3 = spawnSync("python3", ["-c", "print('ok')"], { encoding: "utf8", timeout: 15000 });
+  if (probe3.status === 0 && String(probe3.stdout).includes("ok")) return "python3";
+  return null;
 }
 
 function runModelDoctor() {
-  const modelDir = resolveModelDir({ quiet: true });
-  if (!modelDir) {
-    console.log("模型环境：❌ 未定位 Match_Prediction 目录（配置方式见 resolveModelDir 报错提示 / references/model-guide.md）");
-    return;
-  }
-  console.log(`模型目录：✅ ${modelDir}`);
-  const py = findModelPython(modelDir);
-  console.log(`Python：${py.includes(".venv") ? "✅" : "⚠"} ${py}`);
+  const py = findPython();
+  console.log(py ? `Python：✅ ${py}（俱乐部泊松锚只需标准库，无第三方依赖）` : "Python：❌ 未找到 python/python3（任意 Python 3 均可，见 references/model-guide.md）");
+  if (!py) return;
   const probe = spawnSync(
     py,
     [
@@ -816,47 +784,30 @@ function runModelDoctor() {
       "-c",
       "import json,sys\n" +
         "from pathlib import Path\n" +
-        "out = {}\n" +
-        "try:\n" +
-        "    import pandas, xgboost, sklearn, joblib, pyarrow\n" +
-        "    out['deps'] = 'ok'\n" +
-        "except Exception as e:\n" +
-        "    out['deps'] = f'missing: {e}'\n" +
         "base = Path(sys.argv[1])\n" +
-        "rp = base / 'data' / 'processed' / 'results_clean.parquet'\n" +
-        "mp = base / 'data' / 'processed' / 'mcmc_ratings.parquet'\n" +
-        "try:\n" +
-        "    import pandas as pd\n" +
-        "    if rp.exists():\n" +
-        "        df = pd.read_parquet(rp)\n" +
-        "        out['resultsRows'] = int(len(df)); out['cutoff'] = str(df['date'].max())[:10]\n" +
-        "    else: out['resultsRows'] = 0\n" +
-        "    out['ratingsRows'] = int(len(pd.read_parquet(mp))) if mp.exists() else 0\n" +
-        "except Exception as e:\n" +
-        "    out['data'] = f'error: {e}'\n" +
+        "out = {}\n" +
+        "for name in ('leagues_zh2en.json', 'clubs_zh2en.json', 'club_poisson.py', 'model_bridge.py'):\n" +
+        "    out[name] = (base / name).exists()\n" +
+        "import os\n" +
+        "for cache in ('sporttery-league-base-cache.json', 'sporttery-xg-base-cache.json'):\n" +
+        "    out[cache] = os.path.exists(cache)\n" +
         "print(json.dumps(out))",
-      modelDir,
+      MODEL_DIR,
     ],
-    { encoding: "utf8", timeout: 120000 }
+    { encoding: "utf8", timeout: 60000 }
   );
   let info = {};
   try {
     info = JSON.parse(probe.stdout.trim());
   } catch {
-    console.log(`依赖与数据探测失败：${(probe.stderr || "").trim().split("\n").pop() ?? ""}`);
+    console.log(`桥接文件探测失败：${(probe.stderr || "").trim().split("\n").pop() ?? ""}`);
     return;
   }
-  console.log(info.deps === "ok" ? "推理依赖：✅ pandas/xgboost/sklearn/joblib/pyarrow" : `推理依赖：❌ ${info.deps}（安装见 references/model-guide.md）`);
-  if (info.resultsRows) {
-    const ageDays = Math.round((Date.now() - Date.parse(info.cutoff)) / 86400000);
-    console.log(`赛果数据：✅ ${info.resultsRows} 行，截止 ${info.cutoff}（${ageDays} 天前${ageDays > 60 ? "，超 60 天 → 模型证据整体失效，先刷新数据" : ""}）`);
-  } else console.log("赛果数据：❌ 缺 data/processed/results_clean.parquet（跑上游 src/data_cleaning.py 生成）");
+  for (const name of ["leagues_zh2en.json", "clubs_zh2en.json", "club_poisson.py", "model_bridge.py"]) {
+    console.log(`${info[name] ? "✅" : "❌"} scripts/model/${name}`);
+  }
   console.log(
-    info.ratingsRows == null
-      ? "MCMC 评级：未知（数据探测失败）"
-      : info.ratingsRows
-        ? `MCMC 评级：✅ ${info.ratingsRows} 行（完整模式）`
-        : "MCMC 评级：⚠ 空（降级模式·无MCMC——模型质量下降，模型锚单独 ≤4pp 保守红线生效；升级步骤见 references/model-guide.md 可选章节）"
+    `基准缓存：${info["sporttery-league-base-cache.json"] || info["sporttery-xg-base-cache.json"] ? "有本地缓存（抓取失败时的兜底）" : "无缓存（首次运行会联网抓取上游基准；需要代理时先设 HTTPS_PROXY）"}`
   );
 }
 
@@ -875,15 +826,19 @@ async function runModel() {
 
   const data = loadJson(dataPath, "赛事数据");
   const anchorMatches = (data.matches ?? []).filter(
-    (m) => !m.screen?.skip && (m.intl || INTL_LEAGUES.clubSet.has(m.league))
+    (m) => !m.screen?.skip && MODEL_LEAGUES.clubSet.has(m.league)
   );
   if (!anchorMatches.length) {
-    console.log("本日没有可做模型锚的场次（⚑国际赛 / 俱乐部白名单联赛）——模型锚跳过，Step 4 照常执行。");
+    console.log("本日没有俱乐部白名单联赛的可售场次（⚑国际赛无模型锚）——模型锚跳过，Step 4 照常执行。");
     return;
   }
-  const modelDir = resolveModelDir();
-  const pyExe = findModelPython(modelDir);
-  const bridge = path.join(MODEL_DIR, "intl_bridge.py");
+  const pyExe = findPython();
+  if (!pyExe)
+    die(
+      "未找到 python/python3：俱乐部泊松锚只需任意 Python 3（纯标准库，无第三方依赖）。\n" +
+        "安装后重试，或在报告注明「模型锚不可用」继续流程（references/model-guide.md）"
+    );
+  const bridge = path.join(MODEL_DIR, "model_bridge.py");
 
   const req = {
     businessDate: data.businessDate ?? date,
@@ -895,9 +850,6 @@ async function runModel() {
         home: m.home,
         away: m.away,
         league: m.league,
-        kind: m.intl ? "intl" : "club",
-        tournament: INTL_LEAGUES.byLeague[m.league]?.tournament ?? "Friendly",
-        neutral: INTL_LEAGUES.byLeague[m.league]?.neutralDefault ?? false,
         goalLine: m.hhad?.goalLine ?? null,
         pMkt: fair ? { h: fair.h, d: fair.d, a: fair.a } : null,
       };
@@ -906,7 +858,7 @@ async function runModel() {
 
   const res = spawnSync(
     pyExe,
-    ["-I", bridge, "--model-dir", modelDir, "--out", outFile, "--divergence-pp", String(divergencePp)],
+    ["-I", bridge, "--out", outFile, "--divergence-pp", String(divergencePp)],
     { input: JSON.stringify(req), encoding: "utf8", timeout: 300000, maxBuffer: 64 * 1024 * 1024 }
   );
   if (res.error) die(`模型桥接执行失败：${res.error.message}`);
@@ -914,7 +866,7 @@ async function runModel() {
   if (res.status !== 0)
     die(
       `模型桥接退出码 ${res.status}，未生成模型锚报告。` +
-        "常见原因：推理依赖缺失 / parquet 未生成（references/model-guide.md）——或注明「模型锚不可用」继续流程"
+        "常见原因：映射表缺失 / 基准抓取失败（可用 --doctor 自检，references/model-guide.md）——或注明「模型锚不可用」继续流程"
     );
   let report;
   try {
@@ -924,29 +876,17 @@ async function runModel() {
   }
   fs.writeFileSync(outFile, JSON.stringify(report, null, 2), "utf8");
 
-  const modeLabel =
-    report.ratingsMode === "mcmc" ? "完整评级(MCMC)" : "降级(无MCMC·质量下降)";
-  const cutoffAge = Number.isFinite(report.stalenessDays) ? `，距今 ${report.stalenessDays} 天` : "";
-  const kindsLabel = (report.kinds ?? []).includes("poisson-club") ? "国际赛ML + 俱乐部泊松" : "Match_Prediction ML";
-  console.log(`\n== 模型锚（${kindsLabel}｜${modeLabel}｜数据截止 ${report.datasetCutoff ?? "?"}${cutoffAge}｜分歧阈值 ${divergencePp}pp） ==`);
-  if (!report.evidenceValid)
+  const ds = report.dataSources ?? {};
+  console.log(`\n== 俱乐部泊松模型锚（攻防基准 ${ds.baseSource ?? "?"}｜xG 快照 ${ds.xgDataDate ?? "无"}（${ds.xgSource ?? "?"}）｜分歧阈值 ${divergencePp}pp） ==`);
+  if (ds.attribution)
     console.log(
-      `❌ 数据过期：数据集截止早于业务日超过 ${report.stalenessLimitDays} 天 → 国际赛 ML 锚证据整体失效（calc 会拒收），先刷新数据（见 model-guide.md）`
-    );
-  if (report.degraded && (report.kinds ?? []).includes("ml-intl"))
-    console.log(
-      "⚠ ML 锚降级模式：未安装 MCMC 评级，模型质量明显下降——只作研究指引与 ≤4pp 印证；是否真有增益由复盘 calibrate 的「模型锚分组」回答"
-    );
-  if (report.clubData)
-    console.log(
-      `俱乐部泊松锚：攻防基准 ${report.clubData.baseSource}｜xG 快照 ${report.clubData.xgDataDate ?? "无"}（${report.clubData.xgSource}）——λ公式与参数改编自 MattCheng23/football-analysis（MIT 代码；基准/状态 JSON 为其内容材料，运行时引用+署名，不入库）`
+      `λ公式与参数改编自 MattCheng23/football-analysis（MIT 代码；基准/状态 JSON 为其内容材料，运行时引用+署名，不入库）`
     );
   const fmtP = (p) => (p == null ? "-" : `${(p.h * 100).toFixed(1)}/${(p.d * 100).toFixed(1)}/${(p.a * 100).toFixed(1)}%`);
   console.log(
     "编号".padEnd(9) +
       "联赛".padEnd(7) +
       "对阵".padEnd(20) +
-      "锚".padEnd(5) +
       "模型 胜/平/负".padEnd(19) +
       "市场公允 胜/平/负".padEnd(19) +
       "最大分歧".padEnd(9) +
@@ -958,17 +898,16 @@ async function runModel() {
     const e = report.matches?.[m.matchNumStr];
     if (!e) continue;
     const refs = e.marginRefs ?? {};
-    const tags = [e.kind === "poisson-club" ? "泊松" : "ML"];
+    const tags = [];
     if (e.divergent) tags.push("★分歧");
     if (e.confidence === "low") tags.push("⚠低置信");
     if (e.pMkt == null) tags.push("无市场公允");
-    if (e.kind === "poisson-club" && e.lambda) tags.push(`λ${e.lambda.home.toFixed(2)}-${e.lambda.away.toFixed(2)}`);
+    if (e.lambda) tags.push(`λ${e.lambda.home.toFixed(2)}-${e.lambda.away.toFixed(2)}`);
     if (e.divergent) divergent.push(e);
     console.log(
       m.matchNumStr.padEnd(9) +
         (m.league ?? "").padEnd(7) +
         `${m.home} vs ${m.away}`.padEnd(20) +
-        (e.kind === "poisson-club" ? "泊松".padEnd(5) : "ML".padEnd(5)) +
         fmtP(e.pModel).padEnd(19) +
         fmtP(e.pMkt).padEnd(19) +
         (e.divergence ? `${e.divergence.maxAbs >= 0 ? "+" : ""}${e.divergence.maxAbs.toFixed(1)}pp` : "-").padEnd(9) +
@@ -976,7 +915,7 @@ async function runModel() {
         tags.join(" ")
     );
   }
-  for (const u of report.unmapped ?? [])
+  for (const u of report.skipped ?? [])
     console.log(`⛔ ${u.matchNumStr} ${u.home} vs ${u.away}：${u.reason}`);
   for (const er of report.errors ?? [])
     console.log(`⚠ ${er.matchNumStr}：模型预测失败（${er.error}）`);
@@ -1345,7 +1284,7 @@ async function runCalc() {
   let modelByNum = new Map();
   if (modelPathArg) {
     modelReport = loadJson(modelPathArg, "模型锚报告");
-    if (modelReport.ratingsMode == null || modelReport.matches == null)
+    if (modelReport.matches == null || modelReport.kinds == null)
       die("--model 指向的文件不是 model 子命令写出的模型锚报告");
     modelByNum = new Map(Object.entries(modelReport.matches ?? {}));
   }
@@ -1764,19 +1703,15 @@ async function runCalc() {
       else if (modelItems[0].text.trim() !== String(entry.evidenceText).trim())
         modelFail =
           "模型锚证据必须逐字复制 model 子命令输出的规范证据行（calc 字节级比对）——严禁手写、改数字或改措辞；需要不同口径就重跑 model 子命令";
-      else if (modelReport.evidenceValid === false)
-        modelFail = `模型锚数据过期（数据集截止 ${modelReport.datasetCutoff}，早于业务日超过 ${modelReport.stalenessLimitDays} 天）→ 模型证据整体失效，先按 references/model-guide.md 刷新赛果数据`;
       else if (entry.confidence === "low")
-        modelFail = `模型锚低置信（${(entry.notes ?? []).join("；")}）→ 不得作为 evidence（上游模型对低样本/过期数据的输出不可靠）`;
+        modelFail = `模型锚低置信（${(entry.notes ?? []).join("；")}）→ 不得作为 evidence（纯基准/近似参数/映射缺失的锚只作研究参考）`;
       if (modelFail) {
         reject(modelFail);
         continue;
       }
       modelAnchor = {
         ref,
-        kind: entry.kind ?? "ml-intl",
-        ratingsMode: modelReport.ratingsMode,
-        degraded: modelReport.degraded === true,
+        kind: entry.kind ?? "poisson-club",
         pModel: entry.pModel,
         pMkt: entry.pMkt,
         goalLine: entry.goalLine,
@@ -2051,20 +1986,13 @@ async function runCalc() {
     `证据时效：证据日期比开盘日早不超过 ${openGraceDays} 天的，按开盘以来的盘口走势核对（--open-grace-days 可调）；更早的视为初盘已定价`
   );
   if (modelReport) {
-    const hasMlEntries = [...Object.values(modelReport.matches ?? {})].some(
-      (e) => (e.kind ?? "ml-intl") !== "poisson-club"
+    const ds = modelReport.dataSources ?? {};
+    console.log(
+      `模型锚（俱乐部泊松）：${path.basename(modelPathArg)}（攻防基准 ${ds.baseSource ?? "?"}｜xG 快照 ${ds.xgDataDate ?? "无"}）——模型证据单独最多支撑 dev +${MODEL_ANCHOR_CAP_PP}pp，永不单独出票；分歧只是深查指引`
     );
     console.log(
-      `模型锚：${path.basename(modelPathArg)}（${modelReport.ratingsMode === "mcmc" ? "完整评级" : "降级·无MCMC"}｜数据截止 ${modelReport.datasetCutoff ?? "?"}｜数据${modelReport.evidenceValid ? "有效" : "过期失效"}）——模型证据单独最多支撑 dev +${MODEL_ANCHOR_CAP_PP}pp，永不单独出票；分歧只是深查指引`
+      "λ=联赛基准×状态指数（改编自 MattCheng23/football-analysis MIT 代码；基准/xG 数据运行时引用其仓库并署名，不入库）——泊松近似为粗粒度参考，封顶与铁律不变"
     );
-    if (modelReport.degraded && hasMlEntries)
-      console.log(
-        "⚠ 国际赛 ML 锚为降级模式（无 MCMC 评级）：质量明显下降，仅作研究指引与印证；升级见 references/model-guide.md 可选章节"
-      );
-    if ((modelReport.kinds ?? []).includes("poisson-club"))
-      console.log(
-        "俱乐部泊松锚：λ=联赛基准×状态指数（改编自 MattCheng23/football-analysis MIT 代码；基准/xG 数据运行时引用其仓库并署名，不入库）——泊松近似为粗粒度参考，封顶与铁律不变"
-      );
   }
   if (lessonsRead)
     console.log(
@@ -2155,12 +2083,12 @@ async function runCalc() {
     if (e.rec?.modelAnchor) {
       const ma = e.rec.modelAnchor;
       console.log(
-        `   模型锚${ma.kind === "poisson-club" ? "〔泊松〕" : "〔ML〕"}：模型胜平负 ${(ma.pModel.h * 100).toFixed(1)}/${(ma.pModel.d * 100).toFixed(1)}/${(ma.pModel.a * 100).toFixed(1)}%` +
+        `   模型锚〔泊松〕：模型胜平负 ${(ma.pModel.h * 100).toFixed(1)}/${(ma.pModel.d * 100).toFixed(1)}/${(ma.pModel.a * 100).toFixed(1)}%` +
           (ma.pMkt
             ? ` vs 市场公允 ${(ma.pMkt.h * 100).toFixed(1)}/${(ma.pMkt.d * 100).toFixed(1)}/${(ma.pMkt.a * 100).toFixed(1)}%`
             : "") +
           `，最大分歧 ${ma.divergenceMaxAbs != null ? signed(ma.divergenceMaxAbs) + "pp" : "-"}` +
-          `${ma.kind === "poisson-club" ? "（联赛基准泊松，粗粒度参考）" : ma.degraded ? "（降级·无MCMC）" : ""}${ma.soleBasis ? "——本候选仅由模型锚支撑（≤4pp），只作研究归档，不构成推荐依据" : ""}`
+          `（联赛基准泊松，粗粒度参考）${ma.soleBasis ? "——本候选仅由模型锚支撑（≤4pp），只作研究归档，不构成推荐依据" : ""}`
       );
     }
     console.log(`   理由：${e.reason}`);
@@ -3119,8 +3047,8 @@ if (cmd === "fetch") {
   console.log(
     "用法（fetch / calc 支持 --mode daily-required|strict，默认 daily-required）：\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE] [--no-history] [--show-skipped] [--devig shin|proportional] [--shrink 0.7] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-ev 0.08] [--fav-min-ev 0.04] [--fav-min-fair 0.6]\n" +
-      "  node sporttery_2c1.mjs model --data FILE [--date YYYY-MM-DD] [--out FILE] [--divergence-pp 8] [--model-dir DIR] [--doctor] [--devig shin|proportional]\n" +
-      "      （模型锚：国际赛 ML + 俱乐部联赛基准泊松；分歧筛查 + 净胜球参考 + 受限[数据]类证据；--doctor 检查环境）\n" +
+      "  node sporttery_2c1.mjs model --data FILE [--date YYYY-MM-DD] [--out FILE] [--divergence-pp 8] [--doctor] [--devig shin|proportional]\n" +
+      "      （俱乐部泊松模型锚：分歧筛查 + 净胜球参考 + 受限[数据]类证据；--doctor 检查 Python 与映射表）\n" +
       "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1] [--model FILE]\n" +
       "  node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE [--matches FILE ...]\n" +
