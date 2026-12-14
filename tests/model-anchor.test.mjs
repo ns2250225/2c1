@@ -76,6 +76,8 @@ test('映射表与桥接脚本随技能存在且结构完整', () => {
   assert.ok(ckeys.every((k) => typeof cm[k] === 'string' && cm[k].trim()));
   assert.equal(cm['曼联'], 'Manchester United');
   assert.equal(cm['利物浦'], 'Liverpool');
+  assert.equal(cm['伯明翰'], 'Birmingham City', '英冠映射（v1.22.0 实时采集新增）');
+  assert.equal(cm['迈阿密国际'], 'Inter Miami CF', '美职联映射（v1.22.0 实时采集新增）');
   const lg = JSON.parse(readFileSync(leaguesMap, 'utf8'));
   const leagueKeys = Object.keys(lg).filter((k) => !k.startsWith('_'));
   assert.ok(leagueKeys.includes('英超') && leagueKeys.includes('世界杯') === false, 'intl 模型配置应已移除');
@@ -83,10 +85,21 @@ test('映射表与桥接脚本随技能存在且结构完整', () => {
     if (k.startsWith('_')) continue;
     assert.equal(v.kind, 'club', `${k} 应为 club 配置`);
     assert.equal(typeof v.base, 'string', `${k} 缺 base 基准键`);
+    if (v.fotmob) {
+      assert.equal(typeof v.fotmob.id, 'number', `${k} fotmob.id 应为数字`);
+      assert.equal(typeof v.fotmob.slug, 'string', `${k} fotmob.slug 应为字符串`);
+      assert.ok(v.fotmob.slug.length > 0, `${k} fotmob.slug 为空`);
+    }
   }
+  for (const k of ['英超', '意甲', '德甲', '法甲', '英冠', '美职联', '芬超', '欧冠']) {
+    assert.ok(lg[k]?.fotmob?.id, `${k} 缺 fotmob 实时采集通道`);
+  }
+  assert.equal(lg['德甲'].fotmob.id, 54, '德甲 id（2026-12-14 实测：35 已失效）');
+  assert.equal(lg['意甲'].fotmob.id, 55, '意甲 id（2026-12-14 实测：91 已失效）');
   assert.ok(Array.isArray(lg._intlNames) && lg._intlNames.includes('国际赛'), '⚑国际赛标记名单缺失');
   assert.ok(existsSync(join(modelDir, 'club_poisson.py')), '缺少 club_poisson.py');
   assert.ok(existsSync(join(modelDir, 'model_bridge.py')), '缺少 model_bridge.py');
+  assert.ok(existsSync(join(modelDir, 'fotmob_collect.py')), '缺少 fotmob_collect.py（实时状态采集模块）');
   assert.ok(!existsSync(join(modelDir, 'vendor')), 'vendor（国际赛 ML 模型）应已移除');
 });
 
@@ -165,7 +178,7 @@ test('同名双模型锚引用拒收', (context) => {
   assert.match(out, /最多引用一条 model\:\/\/ 模型锚证据/);
 });
 
-test('俱乐部泊松锚（内置快照桥接集成）：含状态全额使用不收缩；无 xG 联赛纯基准低置信', (context) => {
+test('俱乐部泊松锚（实时采集桥接·离线回放集成）：实时→ok｜快照回退→低置信｜纯基准→低置信', (context) => {
   const py = ['python', 'python3'].find((cmd) => {
     const p = spawnSync(cmd, ['-c', 'print("ok")'], { encoding: 'utf8', timeout: 15000 });
     return p.status === 0 && String(p.stdout).includes('ok');
@@ -175,39 +188,109 @@ test('俱乐部泊松锚（内置快照桥接集成）：含状态全额使用�
   const root = mkdtempSync(join(tmpdir(), 'sporttery-club-'));
   context.after(() => rmSync(root, { recursive: true, force: true }));
   const date = beijing().slice(0, 10);
+  // 三场比赛覆盖三条状态链路：
+  //  测试001 英超 曼联 vs 利物浦 —— 回放数据含两队实时 form → 含状态·实时（ok）
+  //  测试002 西甲 皇马 vs 巴萨 —— 回放标记联赛采集失败 → 回退内置xG快照 → 低置信
+  //  测试003 英冠 伯明翰 vs 布莱克本 —— 回放无英冠数据且英冠无xG快照 → 纯基准（低置信）
   const req = {
     businessDate: date, divergencePp: 8,
     matches: [
       { matchNumStr: '测试001', home: '曼联', away: '利物浦', league: '英超', goalLine: -1, pMkt: { h: 0.331, d: 0.27, a: 0.399 } },
-      { matchNumStr: '测试002', home: '考文垂', away: '赫尔城', league: '英冠', goalLine: -1, pMkt: { h: 0.44, d: 0.271, a: 0.29 } },
+      { matchNumStr: '测试002', home: '皇家马德里', away: '巴塞罗那', league: '西甲', goalLine: -1, pMkt: { h: 0.45, d: 0.26, a: 0.29 } },
+      { matchNumStr: '测试003', home: '伯明翰', away: '布莱克本', league: '英冠', goalLine: -1, pMkt: { h: 0.41, d: 0.28, a: 0.31 } },
     ],
   };
-  const res = spawnSync(py, ['-I', bridge, '--out', 'sporttery-model-test.json'],
+  // 合成回放文件（格式 = fotmob_collect.collect() 输出，键为竞彩联赛名）
+  const formFile = join(root, 'collected.json');
+  writeFileSync(formFile, JSON.stringify({
+    英超: {
+      fetchedAt: `${date} 12:00`, id: 47, slug: 'premier-league',
+      teams: {
+        'Manchester United': { id: 1, home: { gf: 1.6, ga: 0.8, n: 5 }, away: { gf: 1.2, ga: 1.0, n: 5 } },
+        'Liverpool': { id: 2, home: { gf: 1.8, ga: 0.9, n: 5 }, away: { gf: 1.4, ga: 1.1, n: 5 } },
+      },
+      leagueAvg: { hg: 1.5, ag: 1.3, nFinished: 149 }, matchesUsed: 149,
+    },
+    西甲: { error: 'RuntimeError: 抓取失败（2 次）：模拟离线失败' },
+  }));
+  const res = spawnSync(py, ['-I', bridge, '--out', 'sporttery-model-test.json', '--form-file', formFile],
     { input: JSON.stringify(req), cwd: root, encoding: 'utf8', timeout: 120000 });
   assert.equal(res.status, 0, (res.stderr || '') + (res.stdout || '').slice(0, 300));
   const report = JSON.parse(res.stdout);
   assert.deepEqual(report.kinds, ['poisson-club']);
-  assert.equal(report.dataSources.baseSource, '内置快照(20260816)');
-  assert.equal(report.dataSources.xgSource, '内置快照(20260914)');
+  assert.equal(report.dataSources.statusMode, 'form-file');
+  const lc = report.dataSources.liveCollection;
   assert.ok(/MattCheng23\/football-analysis/.test(report.dataSources.attribution), '署名必须在报告里');
+  assert.ok(lc && lc.requested >= 3 && /方案A/.test(lc.channel), 'liveCollection 溯源块缺失');
 
-  // 英超：两队都在 xG 快照内 → 含状态全额使用（无时效收缩），confidence ok
+  // ① 英超：回放 form 双侧齐全 → 含状态·实时（confidence ok，唯一可作 evidence 的口径）
   const club = report.matches['测试001'];
   assert.equal(club.kind, 'poisson-club');
   assert.ok(Math.abs(club.pModel.h + club.pModel.d + club.pModel.a - 1) < 1e-6, '泊松 1X2 概率和应为 1');
   assert.ok(club.lambda.home > 0.3 && club.lambda.home < 4.5 && club.lambda.away > 0.3 && club.lambda.away < 4.5);
-  assert.equal(club.lambda.status, '含状态');
+  assert.equal(club.lambda.status, '含状态·实时');
   assert.equal(club.lambda.baseSrc, '基准快照');
   assert.equal(club.confidence, 'ok');
+  assert.equal(club.form.source, 'live');
+  assert.equal(club.form.home.teamEn, 'Manchester United');
   assert.match(club.evidenceText, /模型锚\(泊松·俱乐部\)/);
-  assert.match(club.evidenceText, /（含状态）/);
+  assert.match(club.evidenceText, /（含状态·实时）/);
   assert.match(club.evidenceText, /model:\/\/sporttery-model-test\.json#测试001/);
   assert.ok(club.hhadGrid && club.hhadGrid.homeCover + club.hhadGrid.push + club.hhadGrid.awayCover > 0.99,
     '让球线覆盖概率应覆盖全部结果');
 
-  // 英冠：无 xG 快照 → 纯基准低置信
-  const champ = report.matches['测试002'];
+  // ② 西甲：采集失败 → 回退内置xG快照（数据过期 → 低置信，绝不冒充实时）
+  const fb = report.matches['测试002'];
+  assert.equal(fb.lambda.status, '含状态·快照回退(2026-09-14)');
+  assert.equal(fb.form.source, 'snapshot');
+  assert.equal(fb.confidence, 'low');
+  assert.match(fb.evidenceText, /（含状态·快照回退\(2026-09-14\)）/);
+  assert.ok(fb.notes.some((n) => /实时采集未命中/.test(n)), '回退原因必须写入 notes');
+
+  // ③ 英冠：无回放数据且无xG快照 → 纯基准（低置信）
+  const champ = report.matches['测试003'];
   assert.equal(champ.lambda.status, '纯基准');
   assert.equal(champ.confidence, 'low');
+  assert.equal(champ.form, null);
   assert.match(champ.evidenceText, /（纯基准）/);
+
+  const ss = report.dataSources.statusSummary;
+  assert.deepEqual({ live: ss.live, snapshotFallback: ss.snapshotFallback, baselineOnly: ss.baselineOnly },
+    { live: 1, snapshotFallback: 1, baselineOnly: 1 }, 'statusSummary 应逐场计数');
+});
+
+test('俱乐部泊松锚（真联网集成·可选）：单联赛实时采集 → 含状态·实时 ok', (context) => {
+  const py = ['python', 'python3'].find((cmd) => {
+    const p = spawnSync(cmd, ['-c', 'print("ok")'], { encoding: 'utf8', timeout: 15000 });
+    return p.status === 0 && String(p.stdout).includes('ok');
+  });
+  if (!py) return context.skip('未找到 python/python3，跳过真联网集成测试');
+  const bridge = join(modelDir, 'model_bridge.py');
+  const root = mkdtempSync(join(tmpdir(), 'sporttery-club-live-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const date = beijing().slice(0, 10);
+  const req = {
+    businessDate: date, divergencePp: 8,
+    matches: [
+      { matchNumStr: '测试001', home: '曼联', away: '利物浦', league: '英超', goalLine: -1, pMkt: { h: 0.331, d: 0.27, a: 0.399 } },
+    ],
+  };
+  const res = spawnSync(py, ['-I', bridge, '--out', 'sporttery-model-live.json'],
+    { input: JSON.stringify(req), cwd: root, encoding: 'utf8', timeout: 120000 });
+  if (res.status !== 0) return context.skip(`桥接退出码 ${res.status}（离线环境），跳过真联网集成`);
+  let report;
+  try {
+    report = JSON.parse(res.stdout);
+  } catch {
+    return context.skip('桥接输出解析失败（离线环境），跳过真联网集成');
+  }
+  const lc = report.dataSources.liveCollection ?? {};
+  if (!lc.ok) return context.skip(`FotMob 采集失败（${(lc.failed ?? []).map((f) => f.error).join(';').slice(0, 120)}），跳过真联网集成`);
+  const club = report.matches['测试001'];
+  if (!club || club.lambda.status !== '含状态·实时') return context.skip('实时采集成功但两队状态未命中，跳过断言');
+  assert.equal(club.confidence, 'ok');
+  assert.equal(club.form.source, 'live');
+  assert.ok(club.form.home.n >= 2 && club.form.home.n <= 5, '主场样本应在 2~5 场');
+  assert.ok(club.form.home.gf > 0.1 && club.form.home.gf < 6, '场均进球应在合理范围');
+  assert.match(club.evidenceText, /（含状态·实时）/);
 });

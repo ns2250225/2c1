@@ -163,17 +163,17 @@ AI **不贴档位标签、不受 evidence 条数门槛约束**：综合该场所
 
 ### 俱乐部泊松模型锚（v1.19.0，结合 [football-analysis](https://github.com/MattCheng23/football-analysis) 项目；v1.20.0 起为唯一模型锚）
 
-对俱乐部白名单联赛提供定量锚：λ = 联赛攻防基准 × 状态指数 × 主场系数 → 独立泊松网格 → 1X2 概率 / 净胜球分布 / 让球线覆盖 / 比分 TOP3。覆盖英超/西甲/意甲/德甲/法甲/荷甲/葡超/日职/韩K联/巴甲/挪超/瑞超（含状态，12 联赛 216 队映射）+ 英冠/美职联/芬超/欧冠/资格赛（纯基准）。
+对俱乐部白名单联赛提供定量锚：λ = 联赛攻防基准 × 状态指数 × 主场系数 → 独立泊松网格 → 1X2 概率 / 净胜球分布 / 让球线覆盖 / 比分 TOP3。覆盖英超/西甲/意甲/德甲/法甲/荷甲/葡超/日职/韩K联/巴甲/挪超/瑞超/英冠/美职联/芬超/欧冠（有 FotMob 实时采集通道）+ 欧冠资格赛/欧罗巴资格赛（无通道恒纯基准）。
 
 三个用法（上游自述"庄家收盘赔率是最强预测器"——模型大概率不比市场准，因此全部受限使用）：
 
 1. **分歧筛查**：模型概率 vs 市场公允差 ≥8pp 的场次标 `★分歧`，值得优先深查——模型不知道伤停/大名单/轮换，分歧常由阵容新闻解释（模型指出"哪里值得查"，检索解释"为什么"）。分歧本身不是 evidence，不能直接填 dev。
 2. **净胜球/大小球定量参考**：泊松网格给出主赢 2+/恰赢 1、实际让球线覆盖、比分 TOP3，给"净胜球边际"类证据补定量锚（粗粒度参考，不改 12pp/16pp 封顶）。
-3. **受限 `[数据]` 类证据**：每场一条规范证据行（`model://` 引用），引用必须**逐字复制**，calc 做字节级校验 + 置信度检查；**模型锚单独最多支撑 dev +4pp——够不到 +8% 铁线，任何一票永远不可能只靠模型出票**，更高偏离必须有真实 URL 证据作主项。只有「攻防基准快照 + 双方状态齐全」的泊松锚可作 evidence，纯基准/近似参数为低置信（仅研究参考）。
+3. **受限 `[数据]` 类证据**：每场一条规范证据行（`model://` 引用），引用必须**逐字复制**，calc 做字节级校验 + 置信度检查；**模型锚单独最多支撑 dev +4pp——够不到 +8% 铁线，任何一票永远不可能只靠模型出票**，更高偏离必须有真实 URL 证据作主项。只有「实时状态双侧齐全 + 攻防基准快照」的泊松锚可作 evidence，快照回退/纯基准/近似参数为低置信（仅研究参考）。
 
-**内置基准快照（v1.21.0）**：攻防基准（20260816）与 xG 状态数据（20260914）随技能分发——**零网络、不随时间收缩**，状态指数永远按快照全额使用。许可合规：λ 公式改编自其 **MIT 代码**（含署名）；两个基准 JSON 为其**内容材料（保留所有权利）**——按引用方式内置并署名（`baseline/BASELINE.md`），技能包不得商用。是否真有增益由数据回答：`calibrate` 的「模型锚分组」跟踪含锚候选 vs 其余的命中/ROI 与方向 Brier，长期跑输就收紧或停用。
+**实时状态采集（v1.22.0）**：状态数据**每次运行**由 `fotmob_collect.py` 联网采集——FotMob 联赛赛果 SSR 页（方案A，Googlebot UA，**权威比分只用 status.scoreStr**），算每队联赛内近 5 主/客场场均进失（与上游 `team_form.py` 同口径）；采集失败/队名未命中/样本不足 → 自动回退内置 xG 快照（20260914，过期数据 → 低置信）或纯基准锚，逐场显式标注绝不冒充实时。许可合规：λ 公式与采集方案改编自其 **MIT 代码**（含署名）；内置基准/回退快照 JSON 为其**内容材料（保留所有权利）**——按引用方式内置并署名（`baseline/BASELINE.md`），技能包不得商用。是否真有增益由数据回答：`calibrate` 的「模型锚分组」跟踪含锚候选 vs 其余的命中/ROI 与方向 Brier，长期跑输就收紧或停用。
 
-**零安装、零网络**：纯 Python 标准库即可运行（任意 Python 3，无 venv/pip），详见 [references/model-guide.md](references/model-guide.md)。
+**零安装**：纯 Python 标准库即可运行（任意 Python 3，无 venv/pip；传输用系统 curl，缺失自动降级 urllib），详见 [references/model-guide.md](references/model-guide.md)。
 
 ---
 
@@ -190,7 +190,7 @@ git clone https://github.com/ns2250225/2c1.git ~/.claude/skills/sporttery-2c1
 也可以用本地生成的 ZIP 安装：在仓库根目录运行打包脚本，把生成的 ZIP 解压到上面的 skills 目录即可。
 
 ```bash
-bash pack.sh        # 默认在项目上级目录生成 sporttery-2c1-v1.21.0.zip
+bash pack.sh        # 默认在项目上级目录生成 sporttery-2c1-v1.22.0.zip
 ```
 
 打包需要 Node.js 18+，并支持 `zip`、Python 3 或 PowerShell。`pack.sh` 从 `SKILL.md` 读取技能名和版本号，先检查文档引用、README 版本、脚本语法（入口 mjs、模型桥接 py、映射表 JSON）、教训标签和示例格式，并运行离线回归。归档包含入口脚本、模型锚桥接与映射表（`scripts/model/`）、技能文档、示例和教训；不包含测试、旧 ZIP 或本地分析数据；解压后会核对内容并试运行入口。ZIP 只在本地生成，由 `.gitignore` 忽略，不提交到仓库。**模型锚零安装**（纯 Python 标准库，任意 Python 3 即可），不装 Python 则技能行为与旧版完全一致。
@@ -385,17 +385,15 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 ├── scripts/
 │   ├── sporttery_2c1.mjs         # fetch / model / calc / results / calibrate / lessons 工具（无依赖，Node 18+）
 │   └── model/                    # 模型锚（v1.19.0+：俱乐部泊松）
-│       ├── model_bridge.py       # 桥接调度（stdin/stdout JSON / 映射校验 / 报告组装）
+│       ├── model_bridge.py       # 桥接调度（实时采集调度 / stdin/stdout JSON / 映射校验 / 报告组装）
 │       ├── club_poisson.py       # 泊松锚核心（λ 公式改编自 football-analysis MIT 代码，含署名）
-│       ├── clubs_zh2en.json      # 俱乐部中文名 → xG 基准英文名映射（12 联赛 216 队 + 别名）
-│       ├── leagues_zh2en.json    # 联赛白名单（club: 攻防/xG 基准键）+ _intlNames ⚑标记名单
-│       └── baseline/             # 内置基准快照（v1.21.0，零网络零收缩）
-│           ├── league-base-20260816.json   # 17 联赛攻防基准
-│           ├── league-xg-20260914.json     # 12 联赛 216 队状态数据
+│       ├── fotmob_collect.py     # 实时状态采集（v1.22.0：FotMob 方案A SSR，纯标准库）
+│       ├── clubs_zh2en.json      # 俱乐部中文名 → FotMob 英文名映射（12 联赛 216 队 + 英冠/美职联/芬超 + 别名）
+│       ├── leagues_zh2en.json    # 联赛白名单（club: 攻防基准键 + xG 回退键 + fotmob 采集通道）+ _intlNames ⚑标记名单
+│       └── baseline/             # 内置基准/回退快照
+│           ├── league-base-20260816.json   # 17 联赛攻防基准（λ 基准层）
+│           ├── league-xg-20260914.json     # 12 联赛 216 队状态数据（仅采集失败时回退，低置信）
 │           └── BASELINE.md                 # 来源、许可与更新方法
-│           ├── src/ models/ data/processed/   # 上游推理代码 + 校准模型 + 赛果 parquet
-│           ├── LICENSE           # 上游 CC0 许可证
-│           └── UPSTREAM.md       # 来源、打包时点与刷新方式
 ├── lessons/                      # 经验教训：一次复盘一个文件，推荐分析用 lessons --compact，复盘读全文
 │   ├── README.md                 # 命名、格式与维护规则
 │   └── YYYY-MM-DD-NN-<主题>.md   # 各次复盘的教训文件
@@ -414,6 +412,7 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 
 | 版本 | 日期 | 主要变更 |
 |------|------|----------|
+| v1.22.0 | 2026-12-14 | **俱乐部模型锚改为每次运行实时采集状态数据（结合 football-analysis 采集模块）**：按上游采集方案（`FotMob数据获取方案` 方案A + `team_form.py` 口径，MIT 代码，含署名）新增 `scripts/model/fotmob_collect.py`——每次运行抓 FotMob 联赛赛果 SSR 页（Googlebot UA，`__NEXT_DATA__` → `fixtures.allMatches`，权威比分只用 `status.scoreStr`），算每队**联赛内近 5 主/客场场均进失**，运行内按联赛去重、不做跨运行缓存；λ 状态指数从内置快照改为实时数据，v1.21.0 的"零网络/全额使用快照"设计至此被替换。① **三级状态链路逐场显式标注**：实时（含状态·实时，唯一可作 evidence）→ 快照回退（内置 xG 快照 20260914，数据过期 → 一律低置信）→ 纯基准（低置信）；采集失败/队名未命中/样本不足（<2 场）自动降级，`dataSources.liveCollection` 汇总成败、`notes` 写明原因，绝不冒充实时。② **采集通道实测验证**：15+1 联赛 id/slug 逐一核对（意甲 91→55、德甲 35→54、法甲 4→53、MLS→130 等 FotMob 重编后的新 id 已写进 `leagues_zh2en.json` 的 `fotmob` 字段，并附 id 漂移排查指南）；12 个 xG 快照联赛队名与实时页面 100% 一致（无需模糊匹配，归一化兜底）。③ **覆盖升级**：新增英冠/美职联/芬超 65 队映射——三联赛从纯基准升级为可含实时状态；欧冠接通采集（基准快照缺欧冠 → 仍低置信，规则不变）。④ 传输用系统 curl（缺失降级 urllib），纯标准库不变；新增 `--form-file` 离线回放（回归测试/复盘）。置信红线、≤4pp 模型锚上限与全部铁律不变；20/20 回归测试过（含真联网集成测试） |
 | v1.21.0 | 2026-12-14 | **内置基准快照（零网络、不随时间收缩）**：把 football-analysis 的当前基准数据打进技能（`scripts/model/baseline/`：联赛攻防基准 20260816 + 联赛xG基准 20260914，17 联赛/12 联赛 216 队，ASCII 重命名内容不变，溯源与许可见 `baseline/BASELINE.md`）。① `club_poisson.py`/`model_bridge.py` 移除全部联网抓取/缓存逻辑（`--offline` 参数随之删除）——model 子命令从此**无任何网络依赖**；② **移除状态时效收缩**：状态指数永远按内置快照全额使用（v1.19.0 的 ≤30 天全额→120 天停用衰减不再存在），证据行只标「含状态」/「纯基准」——快照是 λ 计算的时点口径，解读注意状态数据截至日期；③ 置信规则不变：只有「攻防基准快照+双方状态齐全」可作 evidence（≤4pp 上限照旧），纯基准/近似参数/映射缺失低置信；④ 快照更新方法：换 baseline 文件 + 改 club_poisson.py 三个常量（BASELINE.md 有步骤）。回归测试改用内置数据断言（19/19 过，桥接测试 165ms 无网络）。**许可提示**：两个 JSON 为上游内容材料（保留所有权利），按引用方式内置并署名，技能包不得商用；守门阈值与既有铁律不变 |
 | v1.20.0 | 2026-12-14 | **移除国际赛 ML 锚（Match_Prediction 集成整体下线）**：按用户决定删除全部国际赛模型与代码——`scripts/model/vendor/`（27MB 模型快照）、`teams_zh2en.json`（国家队映射）、`--model-dir`/venv 探测、ML 评估路径、MCMC 降级/数据新鲜度校验等（约 −1500 行 + −27MB）。**保留俱乐部泊松锚并升级为唯一模型锚**：桥接更名 `intl_bridge.py` → `model_bridge.py` 并重写为纯 Python 标准库（无第三方依赖——任意 Python 3 即可运行，零安装）；`leagues_zh2en.json` 去 intl 配置、`_intlNames` 名单仅保留 fetch ⚑国际赛标记（检索视角提示，无模型）；calc 移除 ML 字段（ratingsMode/degraded/evidenceValid），模型锚显示统一〔泊松〕；报告新增 dataSources 溯源块。v1.19.0 的俱乐部泊松锚行为不变（λ=联赛基准×状态指数×主场系数、状态时效收缩、纯基准低置信、≤4pp 保守上限）。回归测试重构为全 club 口径（19/19 过）；pack.sh 白名单相应精简（32→20 文件）。守门阈值与既有铁律不变 |
 | v1.19.0 | 2026-12-14 | **新增俱乐部泊松锚（结合 [football-analysis](https://github.com/MattCheng23/football-analysis) 项目）**：模型锚从"仅国际赛"扩展到俱乐部白名单联赛。① λ 公式与联赛参数改编自其 MIT 代码 `poisson_predict.py`（V10.36，含署名）：λ = 联赛攻防基准 × 状态指数(60% 吸收阻尼+限幅) × 主场系数 → 独立泊松网格 → 1X2/净胜球/让球线覆盖/比分 TOP3；② 状态数据取自其「联赛xG基准」每队主/客场场均进失（12 联赛 216 队，`clubs_zh2en.json` 全量映射+别名，216/216 校验通过）；③ **许可合规**：基准/xG JSON 为上游内容材料（保留所有权利）——只做运行时抓取（直连→镜像）+ 本地缓存 + 报告内署名，**不入库不分发**；④ **状态时效收缩**（本仓库新设计，与 λ 收缩同哲学）：xG 快照越旧状态权重越线性衰减（≤30 天全额→120 天停用），证据行标注「含状态(时效收缩×f)」/「纯基准」；⑤ **保守置信**：只有基准 JSON+双方状态齐全的泊松锚可作 evidence，纯基准/近似参数/映射缺失 → 低置信（calc 拒收，仅研究参考）；⑥ `leagues_zh2en.json` 拆 intl/club 两段（intl 语义不变），bridge 按 kind 路由，报告新增 clubData 溯源块与 kinds 字段，模型表加 ML/泊松标记列，calc 模型锚行显示〔ML〕/〔泊松〕。新增离线双锚桥接回归测试（8/8 过）。守门阈值与既有铁律不变 |

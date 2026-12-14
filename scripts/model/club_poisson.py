@@ -8,15 +8,18 @@
     λ_away = 基准ag × damp(客队客场进攻指数) × damp(主队主场防守指数) (+伤停修正，本桥接未启用)
     damp(x) = clamp(1 + 0.6 × (x − 1), 0.5, 1.8)   # 60% 吸收阻尼，防近期爆表；λ 限幅 [0.3, 4.5]
 
-数据来源（**内置快照**，见 baseline/BASELINE.md；v1.21.0 起不再联网抓取、不随时间收缩——
-状态指数永远按快照数据全额使用）：
-  - baseline/league-base-20260816.json：联赛攻防基准（上游内容材料，保留所有权利，引用须注明来源）
-  - baseline/league-xg-20260914.json：联赛xG基准（同上），每队主/客场场均进失 → 状态指数
-  - 兜底：基准 JSON 缺某联赛 → 内置近似参数（PARAMS，改编自上游 MIT 代码）
+数据来源（v1.22.0 起状态数据**每次运行实时采集**，fotmob_collect.py 按上游采集方案
+「方案 A」抓 FotMob 联赛赛果 SSR 页，算每队联赛内近 5 主/客场场均进失——与上游
+team_form.py 同口径）：
+  ① 实时采集成功（双侧样本 ≥2）→ 含状态·实时（唯一可作 evidence 的口径）
+  ② 实时采集失败/队名未命中/样本不足 → 回退**内置xG快照**（baseline/league-xg-20260914.json，
+     数据已过期 → 低置信，仅研究参考）
+  ③ 无任何状态数据 → 纯联赛基准锚（低置信）
+  - 联赛攻防基准 = 内置快照 baseline/league-base-20260816.json（上游内容材料，保留所有权利，
+    引用须注明来源）；快照缺某联赛 → 内置近似参数（PARAMS，改编自上游 MIT 代码）→ 低置信
 
-状态指数：快照的每队 主场/客场 场均进失球 ÷ 联赛基准 hg/ag（英文名，经 clubs_zh2en.json
-反查）。快照缺失 / 队名未收录 → 该场退化为纯联赛基准锚（低置信，不得作为 evidence）——
-绝不静默假装有状态。
+状态指数：实时 form 的场均进失 ÷ 联赛基准 hg/ag（英文名经 clubs_zh2en.json 反查，
+与 FotMob 联赛页球队键全量核对一致）。快照回退/纯基准绝不冒充实时——标签逐场显式。
 """
 import json
 import math
@@ -27,10 +30,10 @@ from pathlib import Path
 BRIDGE_DIR = Path(__file__).resolve().parent
 BASELINE_DIR = BRIDGE_DIR / "baseline"
 
-# 内置快照（更新方法见 baseline/BASELINE.md）
+# 内置基准/回退快照（更新方法见 baseline/BASELINE.md）
 LEAGUE_BASE_FILE = "league-base-20260816.json"
 XG_FILE = "league-xg-20260914.json"
-XG_DATA_DATE = "2026-09-14"  # 状态数据快照时点（信息展示用，不做时效收缩）
+XG_DATA_DATE = "2026-09-14"  # 回退快照时点（低置信标注用）
 
 # PARAMS 兜底（改编自上游 MIT 代码 poisson_predict.py；攻防基准快照缺该联赛时的近似参数）
 PARAMS = {
@@ -76,7 +79,7 @@ def load_league_base():
 
 
 def load_xg_base():
-    """返回 (xg_dict 或 None, source 描述)。xg[leagueEn]['teams'][teamEn] = 状态数据。"""
+    """返回 (xg_dict 或 None, source 描述)。xg[leagueEn]['teams'][teamEn] = 状态数据（仅回退用）。"""
     data = _load_snapshot(XG_FILE, "联赛xG基准")
     return data, ("内置快照(20260914)" if data else None)
 
@@ -148,8 +151,20 @@ def margin_refs(margin):
     }
 
 
-def build_club_entry(req, meta, base, xg, clubs_map, business_date, out_name):
-    """为一场俱乐部赛事构建泊松锚条目。meta = leagues_zh2en.json 的 club 段配置。"""
+def indices_from_form(form, lp):
+    """状态指数（与上游 poisson_predict.py 同式）：form = {"home": {"gf","ga"}, "away": {...}}。"""
+    return {
+        "h": {"atk": form["home"]["gf"] / lp["hg"], "def": form["home"]["ga"] / lp["ag"]},
+        "a": {"atk": form["away"]["gf"] / lp["ag"], "def": form["away"]["ga"] / lp["hg"]},
+    }
+
+
+def build_club_entry(req, meta, base, xg, clubs_map, business_date, out_name, live, xg_data_date):
+    """为一场俱乐部赛事构建泊松锚条目。meta = leagues_zh2en.json 的 club 段配置。
+
+    live = {"ok": bool, "reason": str|None, "form": {"home","away"}|None, "leagueFetchedAt": str|None}
+    ——由 model_bridge.py 解析实时采集结果后传入；本函数按 live.ok / xg 快照 / 纯基准三级定标签与置信。
+    """
     num = req.get("matchNumStr")
     home_zh, away_zh = req.get("home"), req.get("away")
     base_key = meta.get("base")
@@ -158,40 +173,45 @@ def build_club_entry(req, meta, base, xg, clubs_map, business_date, out_name):
     if lp["src"] == "内置近似参数":
         notes.append(f"联赛「{base_key}」无攻防基准快照 → 使用内置近似参数（准确性较低）")
 
-    home_en = clubs_map.get(home_zh)
-    away_en = clubs_map.get(away_zh)
-    xg_league = (xg or {}).get(meta.get("xg") or "") or None
-    unmapped = [zh for zh, en in ((home_zh, home_en), (away_zh, away_en)) if not en]
-    if unmapped:
-        notes.append(f"队名映射缺失（{'、'.join(unmapped)}——译名未收录或升降级新队）→ 按联赛基准")
-    if meta.get("xg") and not xg_league:
-        notes.append(f"联赛「{base_key}」无 xG 基准快照（{meta.get('xg')}）→ 纯联赛基准锚")
-
-    # 状态指数：两队均已映射且在快照内 → 按快照数据全额使用（不随时间收缩）
+    # ---- 状态数据三级来源 ----
     h_idx = a_idx = None
-    if xg_league and not unmapped:
-        th = (xg_league.get("teams") or {}).get(home_en)
-        ta = (xg_league.get("teams") or {}).get(away_en)
-        if th and ta and th.get("主场场均进") is not None and ta.get("客场场均进") is not None:
-            h_idx = {
-                "atk": float(th["主场场均进"]) / lp["hg"],
-                "def": float(th["主场场均失"]) / lp["ag"],
-            }
-            a_idx = {
-                "atk": float(ta["客场场均进"]) / lp["ag"],
-                "def": float(ta["客场场均失"]) / lp["hg"],
-            }
-        else:
-            notes.append("状态数据字段缺失（快照不含两队完整主/客场场均进失）→ 按联赛基准")
+    status_label = "纯基准"
+    form_info = None
+    if live.get("ok") and live.get("form"):
+        idx = indices_from_form(live["form"], lp)
+        h_idx, a_idx = idx["h"], idx["a"]
+        status_label = "含状态·实时"
+        form_info = {"source": "live",
+                     "home": {**live["form"]["home"], "teamEn": live.get("homeEn")},
+                     "away": {**live["form"]["away"], "teamEn": live.get("awayEn")},
+                     "fetchedAt": live.get("leagueFetchedAt")}
+    else:
+        if live.get("reason"):
+            notes.append(live["reason"])
+        # 回退内置 xG 快照（数据已过期 → 低置信，绝不冒充实时）
+        home_en, away_en = clubs_map.get(home_zh), clubs_map.get(away_zh)
+        xg_league = (xg or {}).get(meta.get("xg") or "") or None
+        if home_en and away_en and xg_league:
+            th = (xg_league.get("teams") or {}).get(home_en)
+            ta = (xg_league.get("teams") or {}).get(away_en)
+            if th and ta and th.get("主场场均进") is not None and ta.get("客场场均进") is not None:
+                idx = indices_from_form(
+                    {"home": {"gf": float(th["主场场均进"]), "ga": float(th["主场场均失"])},
+                     "away": {"gf": float(ta["客场场均进"]), "ga": float(ta["客场场均失"])}}, lp)
+                h_idx, a_idx = idx["h"], idx["a"]
+                status_label = f"含状态·快照回退({xg_data_date})"
+                form_info = {"source": "snapshot", "snapshotDate": xg_data_date,
+                             "home": {"gf": float(th["主场场均进"]), "ga": float(th["主场场均失"]), "teamEn": home_en},
+                             "away": {"gf": float(ta["客场场均进"]), "ga": float(ta["客场场均失"]), "teamEn": away_en}}
 
     if h_idx and a_idx:
         lam_h = lp["hg"] * lp["home"] * damp(h_idx["atk"]) * damp(a_idx["def"])
         lam_a = lp["ag"] * damp(a_idx["atk"]) * damp(h_idx["def"])
-        status_label = "含状态"
     else:
         lam_h = lp["hg"] * lp["home"]
         lam_a = lp["ag"]
-        status_label = "纯基准"
+        if status_label == "纯基准":
+            notes.append("无实时状态且无可用xG快照 → 纯联赛基准锚")
     lam_h = max(0.3, min(4.5, lam_h))
     lam_a = max(0.3, min(4.5, lam_a))
 
@@ -246,9 +266,10 @@ def build_club_entry(req, meta, base, xg, clubs_map, business_date, out_name):
         "scoreTop3": top3,
         "marginRefs": {k: round(v, 4) for k, v in refs.items()},
         "hhadGrid": {k: round(v, 4) for k, v in hgrid.items()} if hgrid else None,
-        # 保守置信：只有「攻防基准快照 + 双方状态指数齐全」的泊松锚可作为 evidence
-        # （≤4pp 保守上限照旧）；纯基准/近似参数/映射缺失 → 低置信，calc 拒收，仅研究参考
-        "confidence": "ok" if (h_idx and a_idx and lp["src"] == "基准快照") else "low",
+        "form": form_info,
+        # 保守置信：只有「攻防基准快照 + 实时状态双侧齐全」的泊松锚可作为 evidence
+        # （≤4pp 保守上限照旧）；快照回退/纯基准/近似参数 → 低置信，calc 拒收，仅研究参考
+        "confidence": "ok" if (status_label == "含状态·实时" and lp["src"] == "基准快照") else "low",
         "notes": notes,
         "evidenceText": ev,
     }

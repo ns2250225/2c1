@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""竞彩 2串1 · 俱乐部泊松模型锚桥接（纯 Python 标准库，无第三方依赖、无网络依赖）。
+"""竞彩 2串1 · 俱乐部泊松模型锚桥接（纯 Python 标准库；状态数据每次运行实时联网采集）。
 
 由 scripts/sporttery_2c1.mjs 的 model 子命令调用（python -I 运行）：
   - stdin  读请求 JSON（businessDate / divergencePp / matches[]，matches 由 mjs
@@ -7,19 +7,25 @@
   - stdout 只写结果 JSON（诊断信息全部走 stderr，mjs 解析 stdout）
 
 职责：
-  1. 竞彩俱乐部中文名 → 内置 xG 基准英文名（clubs_zh2en.json，精确匹配）；
-     映射不到的场次退化为纯联赛基准锚并显式标注（低置信，不得作为 evidence）。
-  2. λ 与泊松网格计算在 club_poisson.py（λ 公式改编自
-     MattCheng23/football-analysis 的 MIT 代码 poisson_predict.py V10.36，含署名）。
-  3. 联赛攻防基准 / 联赛xG基准 = **内置快照**（baseline/ 目录，随技能分发）——
-     不联网、不缓存、不随时间收缩（状态指数永远按快照全额使用）。
-     数据为上游内容材料（保留所有权利），按引用方式内置并署名（baseline/BASELINE.md）。
-  4. 为每场生成一条规范证据行（evidenceText）。引用模型锚必须逐字复制该行，
+  1. **实时状态采集**（v1.22.0）：按请求里的白名单联赛调 fotmob_collect.py（改编自
+     MattCheng23/football-analysis 的采集方案，MIT 代码，含署名）——每次运行联网抓
+     FotMob 联赛赛果 SSR 页，算每队联赛内近 5 主/客场场均进失；运行内按联赛去重，
+     不做跨运行缓存。采集失败不中断：该场回退内置 xG 快照（低置信）或纯基准锚。
+  2. 竞彩俱乐部中文名 → FotMob 英文名（clubs_zh2en.json，与联赛页球队键全量核对一致）；
+     映射不到的场次显式标注（低置信，不得作为 evidence）。
+  3. λ 与泊松网格计算在 club_poisson.py（λ 公式改编自上游 MIT 代码 poisson_predict.py
+     V10.36，含署名）。联赛攻防基准 = 内置快照 baseline/（上游内容材料，保留所有权利，
+     按引用方式内置并署名）；缺该联赛 → 内置近似参数（低置信）。
+  4. `--form-file <采集JSON>`：用本地采集数据文件替代实时联网（离线回归测试/复盘回放），
+     文件格式 = fotmob_collect.collect() 的输出（键为竞彩联赛名）。
+  5. 为每场生成一条规范证据行（evidenceText）。引用模型锚必须逐字复制该行，
      calc 会做字节级比对 + model:// 引用解析，任何改动都会被拒收。
 """
 import argparse
 import json
+import re
 import sys
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,6 +36,7 @@ LEAGUES_MAP_FILE = BRIDGE_DIR / "leagues_zh2en.json"
 
 sys.path.insert(0, str(BRIDGE_DIR))
 import club_poisson  # noqa: E402
+import fotmob_collect  # noqa: E402
 
 try:
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -53,10 +60,58 @@ def load_json_map(path):
     return {k: v for k, v in raw.items() if not k.startswith("_")}
 
 
+def norm_name(s):
+    """队名归一化（去变音符号/标点/空白，小写）——兜底 FotMob 页面名与映射表的书写差异。"""
+    s = unicodedata.normalize("NFD", str(s or ""))
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    s = s.casefold()
+    return re.sub(r"[^0-9a-z]+", "", s)
+
+
+def resolve_live_form(col, clubs_map, home_zh, away_zh):
+    """从一场联赛的实时采集数据解析双侧状态。
+
+    返回 club_poisson.build_club_entry 的 live 参数：
+      ok=True → {"ok", "form", "homeEn", "awayEn", "leagueFetchedAt"}
+      ok=False → {"ok": False, "reason": "实时采集未命中（...）"}（club_poisson 会写入 notes）
+    """
+    if not isinstance(col, dict) or not col or col.get("error"):
+        err = (col or {}).get("error") if isinstance(col, dict) else None
+        detail = f"联赛采集失败：{err}" if err else "无该联赛采集数据"
+        return {"ok": False, "reason": f"实时采集未命中（{detail}）"}
+    teams = col.get("teams") or {}
+    nmap = {}
+    for name in teams:
+        nmap.setdefault(norm_name(name), name)
+    resolved = {}
+    misses = []
+    for side, zh in (("home", home_zh), ("away", away_zh)):
+        en = clubs_map.get(zh)
+        if not en:
+            misses.append(f"{zh}队名映射缺失")
+            continue
+        tname = en if en in teams else nmap.get(norm_name(en))
+        if not tname:
+            misses.append(f"「{en}」不在采集页（升降级/译名差异）")
+            continue
+        f = (teams.get(tname) or {}).get(side)
+        if not f:
+            misses.append(f"「{tname}」{'主' if side == 'home' else '客'}场样本不足")
+            continue
+        resolved[side] = (tname, f)
+    if len(resolved) < 2:
+        return {"ok": False, "reason": "实时采集未命中（" + "；".join(misses) + "）"}
+    hname, hf = resolved["home"]
+    aname, af = resolved["away"]
+    return {"ok": True, "form": {"home": hf, "away": af}, "homeEn": hname, "awayEn": aname,
+            "leagueFetchedAt": col.get("fetchedAt")}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True, help="报告输出路径（model:// 引用用其文件名）")
     ap.add_argument("--divergence-pp", type=float, default=8.0)
+    ap.add_argument("--form-file", help="用本地采集 JSON 替代实时联网（离线测试/回放）")
     args = ap.parse_args()
 
     try:
@@ -72,26 +127,68 @@ def main():
     log(f"俱乐部泊松锚：联赛配置 {len(leagues_map)} 条｜队名映射 {len(clubs_map)} 条")
     base, base_src = club_poisson.load_league_base()
     xg, xg_src = club_poisson.load_xg_base()
-    log(f"内置快照：攻防基准 {base_src or '缺失（缺省联赛用内置近似参数）'}｜xG基准 {xg_src or '缺失（纯基准锚）'}（状态快照 {club_poisson.XG_DATA_DATE}，全额使用不收缩）")
+    log(f"内置基准：攻防 {base_src or '缺失（缺省联赛用内置近似参数）'}｜xG回退快照 {xg_src or '缺失'}")
+
+    matches = req.get("matches") or []
+    # 采集去重：只抓本日请求涉及的、且有 fotmob 通道的联赛
+    needed, seen = [], set()
+    for m in matches:
+        meta = leagues_map.get(m.get("league") or "") or {}
+        fm = meta.get("fotmob") or {}
+        key = m.get("league") or ""
+        if fm.get("id") and key and key not in seen:
+            seen.add(key)
+            needed.append({"key": key, "id": fm["id"], "slug": fm.get("slug") or ""})
+
+    collected = {}
+    status_mode = "live"
+    if args.form_file:
+        status_mode = "form-file"
+        try:
+            collected = json.loads(Path(args.form_file).read_text(encoding="utf-8"))
+            log(f"离线回放：{args.form_file}（{len(collected)} 个联赛）——不联网")
+        except Exception as e:
+            log(f"采集回放文件读取失败（{args.form_file}）：{e}")
+            sys.exit(2)
+        # 回放补齐：请求需要但回放文件未含的联赛按采集失败处理（显式回退，不静默）
+        for it in needed:
+            if it["key"] not in collected:
+                collected[it["key"]] = {"error": "回放文件未含该联赛"}
+    elif needed:
+        collected = fotmob_collect.collect(needed, log)
+    else:
+        log("本日请求无需实时采集（无带 fotmob 通道的联赛场次）")
+
+    n_ok = sum(1 for v in collected.values() if isinstance(v, dict) and not v.get("error"))
+    n_req = len(needed)
+    failed = [{"league": k, "error": v.get("error")} for k, v in collected.items()
+              if isinstance(v, dict) and v.get("error")]
 
     out_matches = {}
     skipped = []
     errors = []
-    for m in req.get("matches") or []:
+    for m in matches:
         num = m.get("matchNumStr")
-        meta = leagues_map.get(m.get("league") or "") or {}
+        league_key = m.get("league") or ""
+        meta = leagues_map.get(league_key) or {}
         if not meta.get("base"):
             skipped.append({
                 "matchNumStr": num, "home": m.get("home"), "away": m.get("away"),
-                "reason": f"联赛「{m.get('league')}」无攻防基准配置 → 不做模型锚",
+                "reason": f"联赛「{league_key}」无攻防基准配置 → 不做模型锚",
             })
             continue
+        live = resolve_live_form(collected.get(league_key), clubs_map, m.get("home"), m.get("away"))
         try:
             out_matches[num] = club_poisson.build_club_entry(
-                m, meta, base, xg, clubs_map, business_date, args.out
+                m, meta, base, xg, clubs_map, business_date, args.out, live, club_poisson.XG_DATA_DATE
             )
         except Exception as e:
             errors.append({"matchNumStr": num, "error": f"{type(e).__name__}: {e}"})
+
+    n_live = sum(1 for v in out_matches.values() if (v.get("form") or {}).get("source") == "live")
+    n_snap = sum(1 for v in out_matches.values() if (v.get("form") or {}).get("source") == "snapshot")
+    n_pure = sum(1 for v in out_matches.values() if not v.get("form"))
+    log(f"状态口径：实时 {n_live}｜快照回退 {n_snap}｜纯基准 {n_pure}（采集联赛成功 {n_ok}/{n_req}）")
 
     report = {
         "generatedAt": f"{beijing_today()} {datetime.now(timezone(timedelta(hours=8))).strftime('%H:%M')}",
@@ -102,9 +199,15 @@ def main():
             "baseSource": base_src or "unavailable",
             "xgSource": xg_src or "unavailable",
             "xgDataDate": club_poisson.XG_DATA_DATE,
-            "attribution": "内置快照（league-base-20260816 / league-xg-20260914，不随时间收缩）：引自 MattCheng23/football-analysis 01_当前模型（内容保留所有权利，按引用方式内置并署名，禁止商业使用与再分发）；λ公式与参数改编自其 MIT 代码 poisson_predict.py V10.36",
+            "statusMode": status_mode,
+            "liveCollection": {
+                "channel": "FotMob 联赛赛果 SSR（方案A，Googlebot UA，改编自 MattCheng23/football-analysis 采集方案）",
+                "requested": n_req, "ok": n_ok, "failed": failed,
+            },
+            "statusSummary": {"live": n_live, "snapshotFallback": n_snap, "baselineOnly": n_pure},
+            "attribution": "λ公式、状态口径与采集方案改编自 MattCheng23/football-analysis（MIT 代码 poisson_predict.py V10.36 / team_form.py / FotMob数据获取方案，含署名）；内置攻防基准与xG回退快照（league-base-20260816 / league-xg-20260914）为上游内容材料（保留所有权利），按引用方式内置并署名，禁止商业使用与再分发",
         },
-        "gridNote": "独立泊松近似（无 Dixon-Coles 修正、无伤停输入），净胜球/大小球参考为粗粒度参考",
+        "gridNote": "独立泊松近似（无 Dixon-Coles 修正、无伤停输入），净胜球/大小球参考为粗粒度参考；状态口径=联赛内近5主/客场场均进失（实时采集）",
         "matches": out_matches,
         "skipped": skipped,
         "errors": errors,

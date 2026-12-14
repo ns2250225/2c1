@@ -1,13 +1,15 @@
 # 内置基准数据来源与说明（baseline）
 
-本目录是俱乐部泊松锚（`scripts/model/club_poisson.py`）使用的**内置数据快照**，随技能打包分发。**数据来源**：[MattCheng23/football-analysis](https://github.com/MattCheng23/football-analysis) `01_当前模型/` 目录（打包时点 2026-12-14）。
+本目录是俱乐部泊松锚（`scripts/model/club_poisson.py` / `model_bridge.py`）使用的**内置基准/回退快照**，随技能打包分发。**数据来源**：[MattCheng23/football-analysis](https://github.com/MattCheng23/football-analysis) `01_当前模型/` 目录（打包时点 2026-12-14）。
+
+> **v1.22.0 起角色变化**：状态数据改为**每次运行实时采集**（`fotmob_collect.py`，FotMob 方案A）；本目录两个快照降级为——① 攻防基准（λ 基准层，仍是必需静态参数）；② xG 快照仅作实时采集失败时的**回退数据源**（数据已过期 → 回退锚一律低置信，仅研究参考）。
 
 ## 文件
 
 | 文件 | 上游原始文件 | 内容 | 快照时点 |
 |---|---|---|---|
-| `league-base-20260816.json` | `联赛攻防基准_20260816.json` | 17 个联赛的主/客场均进失球基准（hg/ha/ag/aa） | 2026-08-16 |
-| `league-xg-20260914.json` | `联赛xG基准_20260914.json` | 12 个联赛 216 队的场均进失/xG/主客场细分/近5场 | 2026-09-14 |
+| `league-base-20260816.json` | `联赛攻防基准_20260816.json` | 17 个联赛的主/客场均进失球基准（hg/ha/ag/aa）——λ 基准层 | 2026-08-16 |
+| `league-xg-20260914.json` | `联赛xG基准_20260914.json` | 12 个联赛 216 队的场均进失/xG/主客场细分/近5场——仅实时采集失败的回退 | 2026-09-14 |
 
 与上游的差异：仅重命名为 ASCII 文件名（内容一字未改），便于打包与跨平台。
 
@@ -20,8 +22,8 @@
 上游更新 `01_当前模型/` 的基准 JSON（文件名带日期）后：
 
 1. 下载新的两个 JSON 到本目录，按同样的 ASCII 命名（`league-base-<YYYYMMDD>.json` / `league-xg-<YYYYMMDD>.json`）；
-2. 更新 `scripts/model/club_poisson.py` 顶部的 `BASELINE_DIR` 内两个文件名常量与 `XG_DATA_DATE`；
+2. 更新 `scripts/model/club_poisson.py` 顶部的 `LEAGUE_BASE_FILE` / `XG_FILE` / `XG_DATA_DATE` 三个常量；
 3. 更新本文件的表格与本段日期；
 4. 重跑 `model --doctor` 与回归测试。
 
-> 内置快照不随时间衰减：状态指数永远按快照数据全额使用（v1.21.0 起）。快照越旧，"含状态"锚反映的越接近快照时点而非当前状态——解读时注意 λ 是"快照口径"的期望进球。
+> **实时状态无需刷新**——每次运行从 FotMob 采集（方案A 联赛赛果 SSR，口径改编自上游 `team_form.py`：联赛内近 5 主/客场场均进失，权威比分只用 `status.scoreStr`）。若上游采集方案/口径调整，应同步 `fotmob_collect.py` 与 `club_poisson.py` 的注释与署名。

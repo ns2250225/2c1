@@ -45,12 +45,13 @@ const HTTP_HEADERS = {
 };
 
 // ---------------- 俱乐部泊松模型锚（football-analysis 桥接，v1.19.0；v1.20.0 起为唯一锚） ----------------
-// λ 公式改编自 MattCheng23/football-analysis（MIT 代码，含署名）；基准/xG 数据为
-// **内置快照**（scripts/model/baseline/，随技能分发，v1.21.0 起不再联网抓取、
-// 不随时间收缩——状态指数永远按快照全额使用）。
+// λ 公式改编自 MattCheng23/football-analysis（MIT 代码，含署名）。v1.22.0 起**状态数据每次
+// 运行实时采集**（fotmob_collect.py 按上游采集方案「方案A」抓 FotMob 联赛赛果 SSR 页，算
+// 每队联赛内近 5 主/客场场均进失；采集失败回退内置 xG 快照→低置信，或纯基准锚）；联赛攻防
+// 基准为内置快照（scripts/model/baseline/，随技能分发）。
 // 定位：分歧筛查指引 + 净胜球定量参考 + 受限 [数据] 类证据——模型大概率不比市场准，
 // 模型证据单独最多支撑 dev +4pp（够不到 +8% 铁线），永远不可能只靠模型出票；
-// 纯基准/近似参数/映射缺失的锚为低置信（仅研究参考）；真实增益由 calibrate 的
+// 快照回退/纯基准/近似参数/映射缺失的锚为低置信（仅研究参考）；真实增益由 calibrate 的
 // 模型锚分组用赛果回答，长期跑输就收紧或停用。
 const MODEL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "model");
 const MODEL_ANCHOR_CAP_PP = 4; // 模型锚单独支撑的偏离上限（pp），保守红线
@@ -760,11 +761,13 @@ async function fetchMatches() {
 
 // ---------------- model（俱乐部泊松模型锚） ----------------
 // λ = 联赛攻防基准 × 状态指数 × 主场系数 → 泊松网格（公式改编自
-// MattCheng23/football-analysis 的 MIT 代码 poisson_predict.py V10.36，含署名；
-// 基准/xG 数据为内置快照（baseline/，随技能分发），不联网、不随时间收缩）。
+// MattCheng23/football-analysis 的 MIT 代码 poisson_predict.py V10.36，含署名）。
+// v1.22.0：状态数据每次运行**实时采集**（FotMob 联赛赛果 SSR，方案A；采集失败回退
+// 内置xG快照→低置信）；攻防基准为内置快照（baseline/，随技能分发）。
 // 产出 sporttery-model-<业务日>.json：每场模型概率 vs 市场公允的分歧、净胜球
 // 泊松参考、置信度与规范证据行（picks.json 引用时必须逐字复制，calc 字节级校验）。
-// 纯 Python 标准库即可运行（无第三方依赖、无网络依赖）；不改变任何封顶与铁律。
+// 纯 Python 标准库即可运行（无第三方依赖）；不改变任何封顶与铁律。
+// --form-file <采集JSON>：离线回放（跳过联网，回归测试/复盘用）。
 
 function findPython() {
   const probe = spawnSync("python", ["-c", "print('ok')"], { encoding: "utf8", timeout: 15000 });
@@ -774,9 +777,20 @@ function findPython() {
   return null;
 }
 
+function findCurl() {
+  const exe = process.platform === "win32" ? "curl.exe" : "curl";
+  const probe = spawnSync(exe, ["--version"], { encoding: "utf8", timeout: 15000 });
+  if (probe.status === 0 && /curl/i.test(String(probe.stdout))) return exe;
+  return null;
+}
+
 function runModelDoctor() {
   const py = findPython();
-  console.log(py ? `Python：✅ ${py}（俱乐部泊松锚只需标准库，无第三方依赖、无网络依赖）` : "Python：❌ 未找到 python/python3（任意 Python 3 均可，见 references/model-guide.md）");
+  console.log(py ? `Python：✅ ${py}（模型锚只需标准库，无第三方依赖）` : "Python：❌ 未找到 python/python3（任意 Python 3 均可，见 references/model-guide.md）");
+  const curl = findCurl();
+  console.log(curl
+    ? `curl：✅ ${curl}（实时状态采集传输通道；缺失时自动降级 urllib 直连）`
+    : "curl：❌ 未找到（实时采集将降级 urllib 直连，可能被 WAF 拦截 → 全部回退快照/纯基准）");
   if (!py) return;
   const probe = spawnSync(
     py,
@@ -788,6 +802,7 @@ function runModelDoctor() {
         "base = Path(sys.argv[1])\n" +
         "out = {}\n" +
         "for name in ('leagues_zh2en.json', 'clubs_zh2en.json', 'club_poisson.py', 'model_bridge.py',\n" +
+        "             'fotmob_collect.py',\n" +
         "             'baseline/league-base-20260816.json', 'baseline/league-xg-20260914.json'):\n" +
         "    out[name] = (base / name).exists()\n" +
         "print(json.dumps(out))",
@@ -802,12 +817,12 @@ function runModelDoctor() {
     console.log(`桥接文件探测失败：${(probe.stderr || "").trim().split("\n").pop() ?? ""}`);
     return;
   }
-  for (const name of ["leagues_zh2en.json", "clubs_zh2en.json", "club_poisson.py", "model_bridge.py"]) {
+  for (const name of ["leagues_zh2en.json", "clubs_zh2en.json", "club_poisson.py", "model_bridge.py", "fotmob_collect.py"]) {
     console.log(`${info[name] ? "✅" : "❌"} scripts/model/${name}`);
   }
   console.log(
     info["baseline/league-base-20260816.json"] && info["baseline/league-xg-20260914.json"]
-      ? "内置基准快照：✅ 攻防基准(20260816) + xG基准(20260914)——不联网、不随时间收缩"
+      ? "内置基准快照：✅ 攻防基准(20260816) + xG回退快照(20260914，仅实时采集失败时回退，低置信)"
       : "❌ 内置基准快照缺失（scripts/model/baseline/，见 references/model-guide.md）"
   );
 }
@@ -840,6 +855,7 @@ async function runModel() {
         "安装后重试，或在报告注明「模型锚不可用」继续流程（references/model-guide.md）"
     );
   const bridge = path.join(MODEL_DIR, "model_bridge.py");
+  const formFile = arg("--form-file");
 
   const req = {
     businessDate: data.businessDate ?? date,
@@ -857,17 +873,20 @@ async function runModel() {
     }),
   };
 
-  const res = spawnSync(
-    pyExe,
-    ["-I", bridge, "--out", outFile, "--divergence-pp", String(divergencePp)],
-    { input: JSON.stringify(req), encoding: "utf8", timeout: 300000, maxBuffer: 64 * 1024 * 1024 }
-  );
+  const bridgeArgs = ["-I", bridge, "--out", outFile, "--divergence-pp", String(divergencePp)];
+  if (formFile) bridgeArgs.push("--form-file", formFile);
+  const res = spawnSync(pyExe, bridgeArgs, {
+    input: JSON.stringify(req),
+    encoding: "utf8",
+    timeout: 300000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
   if (res.error) die(`模型桥接执行失败：${res.error.message}`);
   if (res.stderr?.trim()) console.error(res.stderr.trim());
   if (res.status !== 0)
     die(
       `模型桥接退出码 ${res.status}，未生成模型锚报告。` +
-        "常见原因：映射表缺失 / 基准抓取失败（可用 --doctor 自检，references/model-guide.md）——或注明「模型锚不可用」继续流程"
+        "常见原因：映射表缺失 / 采集回放文件无效（可用 --doctor 自检，references/model-guide.md）——或注明「模型锚不可用」继续流程"
     );
   let report;
   try {
@@ -878,10 +897,14 @@ async function runModel() {
   fs.writeFileSync(outFile, JSON.stringify(report, null, 2), "utf8");
 
   const ds = report.dataSources ?? {};
-  console.log(`\n== 俱乐部泊松模型锚（攻防基准 ${ds.baseSource ?? "?"}｜xG 快照 ${ds.xgDataDate ?? "无"}（${ds.xgSource ?? "?"}）｜分歧阈值 ${divergencePp}pp） ==`);
+  const lc = ds.liveCollection ?? {};
+  const lcTxt = lc.requested != null ? `实时采集 ${lc.ok ?? 0}/${lc.requested} 联赛${lc.failed?.length ? `（失败：${lc.failed.map((f) => f.league).join("、")}）` : ""}` : "未联网（无通道场次或离线回放）";
+  console.log(
+    `\n== 俱乐部泊松模型锚（${lcTxt}｜状态 ${ds.statusMode === "form-file" ? "离线回放" : "实时采集优先"}｜攻防基准 ${ds.baseSource ?? "?"}｜xG回退快照 ${ds.xgDataDate ?? "无"}｜分歧阈值 ${divergencePp}pp） ==`
+  );
   if (ds.attribution)
     console.log(
-      `λ公式与参数改编自 MattCheng23/football-analysis（MIT 代码；基准/状态 JSON 为其内容材料，运行时引用+署名，不入库）`
+      `λ公式、状态口径与采集方案改编自 MattCheng23/football-analysis（MIT 代码；内置基准/回退快照 JSON 为其内容材料，运行时引用+署名，不入库）`
     );
   const fmtP = (p) => (p == null ? "-" : `${(p.h * 100).toFixed(1)}/${(p.d * 100).toFixed(1)}/${(p.a * 100).toFixed(1)}%`);
   console.log(
@@ -1988,11 +2011,13 @@ async function runCalc() {
   );
   if (modelReport) {
     const ds = modelReport.dataSources ?? {};
+    const lc = ds.liveCollection ?? {};
+    const lcTxt = lc.requested != null ? `实时采集 ${lc.ok ?? 0}/${lc.requested} 联赛` : "未联网";
     console.log(
-      `模型锚（俱乐部泊松）：${path.basename(modelPathArg)}（攻防基准 ${ds.baseSource ?? "?"}｜xG 快照 ${ds.xgDataDate ?? "无"}）——模型证据单独最多支撑 dev +${MODEL_ANCHOR_CAP_PP}pp，永不单独出票；分歧只是深查指引`
+      `模型锚（俱乐部泊松）：${path.basename(modelPathArg)}（${lcTxt}｜攻防基准 ${ds.baseSource ?? "?"}｜xG回退快照 ${ds.xgDataDate ?? "无"}——仅实时采集失败时低置信回退）——模型证据单独最多支撑 dev +${MODEL_ANCHOR_CAP_PP}pp，永不单独出票；分歧只是深查指引`
     );
     console.log(
-      "λ=联赛基准×状态指数（改编自 MattCheng23/football-analysis MIT 代码；基准/xG 数据运行时引用其仓库并署名，不入库）——泊松近似为粗粒度参考，封顶与铁律不变"
+      "λ=联赛基准×状态指数（改编自 MattCheng23/football-analysis MIT 代码；采集方案同源署名；基准/回退快照 JSON 运行时引用其仓库并署名，不入库）——泊松近似为粗粒度参考，封顶与铁律不变"
     );
   }
   if (lessonsRead)
