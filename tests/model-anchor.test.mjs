@@ -33,8 +33,8 @@ function fixture(context) {
   const report = (overrides = {}, name = 'model-report.json') => ({
     generatedAt: beijing(), businessDate: date, divergencePp: 8,
     kinds: ['poisson-club'],
-    dataSources: { baseSource: 'fetched', xgSource: 'fetched', xgDataDate: '2026-09-14',
-      attribution: '联赛攻防基准/联赛xG基准 引自 MattCheng23/football-analysis（内容保留所有权利，运行时引用+署名，不入库）；λ公式与参数改编自其 MIT 代码 poisson_predict.py V10.36' },
+    dataSources: { baseSource: '内置快照(20260816)', xgSource: '内置快照(20260914)', xgDataDate: '2026-09-14',
+      attribution: '内置快照：引自 MattCheng23/football-analysis 01_当前模型（内容保留所有权利，按引用方式内置并署名，禁止商业使用与再分发）；λ公式与参数改编自其 MIT 代码 poisson_predict.py V10.36' },
     matches: {
       测试001: {
         matchNumStr: '测试001', kind: 'poisson-club', home: '曼联', away: '利物浦', league: '英超',
@@ -165,7 +165,7 @@ test('同名双模型锚引用拒收', (context) => {
   assert.match(out, /最多引用一条 model\:\/\/ 模型锚证据/);
 });
 
-test('俱乐部泊松锚（offline 桥接集成）：纯标准库即可出锚，纯基准低置信', (context) => {
+test('俱乐部泊松锚（内置快照桥接集成）：含状态全额使用不收缩；无 xG 联赛纯基准低置信', (context) => {
   const py = ['python', 'python3'].find((cmd) => {
     const p = spawnSync(cmd, ['-c', 'print("ok")'], { encoding: 'utf8', timeout: 15000 });
     return p.status === 0 && String(p.stdout).includes('ok');
@@ -179,22 +179,35 @@ test('俱乐部泊松锚（offline 桥接集成）：纯标准库即可出锚，
     businessDate: date, divergencePp: 8,
     matches: [
       { matchNumStr: '测试001', home: '曼联', away: '利物浦', league: '英超', goalLine: -1, pMkt: { h: 0.331, d: 0.27, a: 0.399 } },
+      { matchNumStr: '测试002', home: '考文垂', away: '赫尔城', league: '英冠', goalLine: -1, pMkt: { h: 0.44, d: 0.271, a: 0.29 } },
     ],
   };
-  const res = spawnSync(py, ['-I', bridge, '--out', 'sporttery-model-test.json', '--offline'],
+  const res = spawnSync(py, ['-I', bridge, '--out', 'sporttery-model-test.json'],
     { input: JSON.stringify(req), cwd: root, encoding: 'utf8', timeout: 120000 });
   assert.equal(res.status, 0, (res.stderr || '') + (res.stdout || '').slice(0, 300));
   const report = JSON.parse(res.stdout);
   assert.deepEqual(report.kinds, ['poisson-club']);
+  assert.equal(report.dataSources.baseSource, '内置快照(20260816)');
+  assert.equal(report.dataSources.xgSource, '内置快照(20260914)');
+  assert.ok(/MattCheng23\/football-analysis/.test(report.dataSources.attribution), '署名必须在报告里');
+
+  // 英超：两队都在 xG 快照内 → 含状态全额使用（无时效收缩），confidence ok
   const club = report.matches['测试001'];
   assert.equal(club.kind, 'poisson-club');
   assert.ok(Math.abs(club.pModel.h + club.pModel.d + club.pModel.a - 1) < 1e-6, '泊松 1X2 概率和应为 1');
   assert.ok(club.lambda.home > 0.3 && club.lambda.home < 4.5 && club.lambda.away > 0.3 && club.lambda.away < 4.5);
-  assert.equal(club.lambda.status, '纯基准');
-  assert.equal(club.confidence, 'low', 'offline 无 xG 快照 → 纯基准锚必须低置信');
+  assert.equal(club.lambda.status, '含状态');
+  assert.equal(club.lambda.baseSrc, '基准快照');
+  assert.equal(club.confidence, 'ok');
   assert.match(club.evidenceText, /模型锚\(泊松·俱乐部\)/);
+  assert.match(club.evidenceText, /（含状态）/);
   assert.match(club.evidenceText, /model:\/\/sporttery-model-test\.json#测试001/);
   assert.ok(club.hhadGrid && club.hhadGrid.homeCover + club.hhadGrid.push + club.hhadGrid.awayCover > 0.99,
     '让球线覆盖概率应覆盖全部结果');
-  assert.ok(/MattCheng23\/football-analysis/.test(report.dataSources.attribution), '署名必须在报告里');
+
+  // 英冠：无 xG 快照 → 纯基准低置信
+  const champ = report.matches['测试002'];
+  assert.equal(champ.lambda.status, '纯基准');
+  assert.equal(champ.confidence, 'low');
+  assert.match(champ.evidenceText, /（纯基准）/);
 });

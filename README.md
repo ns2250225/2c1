@@ -169,11 +169,11 @@ AI **不贴档位标签、不受 evidence 条数门槛约束**：综合该场所
 
 1. **分歧筛查**：模型概率 vs 市场公允差 ≥8pp 的场次标 `★分歧`，值得优先深查——模型不知道伤停/大名单/轮换，分歧常由阵容新闻解释（模型指出"哪里值得查"，检索解释"为什么"）。分歧本身不是 evidence，不能直接填 dev。
 2. **净胜球/大小球定量参考**：泊松网格给出主赢 2+/恰赢 1、实际让球线覆盖、比分 TOP3，给"净胜球边际"类证据补定量锚（粗粒度参考，不改 12pp/16pp 封顶）。
-3. **受限 `[数据]` 类证据**：每场一条规范证据行（`model://` 引用），引用必须**逐字复制**，calc 做字节级校验 + 置信度检查；**模型锚单独最多支撑 dev +4pp——够不到 +8% 铁线，任何一票永远不可能只靠模型出票**，更高偏离必须有真实 URL 证据作主项。只有「攻防基准 JSON + 双方状态齐全」的泊松锚可作 evidence，纯基准/近似参数为低置信（仅研究参考）。
+3. **受限 `[数据]` 类证据**：每场一条规范证据行（`model://` 引用），引用必须**逐字复制**，calc 做字节级校验 + 置信度检查；**模型锚单独最多支撑 dev +4pp——够不到 +8% 铁线，任何一票永远不可能只靠模型出票**，更高偏离必须有真实 URL 证据作主项。只有「攻防基准快照 + 双方状态齐全」的泊松锚可作 evidence，纯基准/近似参数为低置信（仅研究参考）。
 
-状态时效收缩：xG 快照越旧状态权重越线性衰减（≤30 天全额 → 120 天停用），证据行标注收缩系数——过期状态是噪声不是边际。许可合规：λ 公式改编自其 **MIT 代码**（含署名）；攻防基准/xG 基准 JSON 为其**内容材料（保留所有权利）**——运行时引用 + 报告署名 + 本地缓存，不入库不分发。是否真有增益由数据回答：`calibrate` 的「模型锚分组」跟踪含锚候选 vs 其余的命中/ROI 与方向 Brier，长期跑输就收紧或停用。
+**内置基准快照（v1.21.0）**：攻防基准（20260816）与 xG 状态数据（20260914）随技能分发——**零网络、不随时间收缩**，状态指数永远按快照全额使用。许可合规：λ 公式改编自其 **MIT 代码**（含署名）；两个基准 JSON 为其**内容材料（保留所有权利）**——按引用方式内置并署名（`baseline/BASELINE.md`），技能包不得商用。是否真有增益由数据回答：`calibrate` 的「模型锚分组」跟踪含锚候选 vs 其余的命中/ROI 与方向 Brier，长期跑输就收紧或停用。
 
-**零安装**：纯 Python 标准库即可运行（任意 Python 3，无 venv/pip），详见 [references/model-guide.md](references/model-guide.md)。
+**零安装、零网络**：纯 Python 标准库即可运行（任意 Python 3，无 venv/pip），详见 [references/model-guide.md](references/model-guide.md)。
 
 ---
 
@@ -190,7 +190,7 @@ git clone https://github.com/ns2250225/2c1.git ~/.claude/skills/sporttery-2c1
 也可以用本地生成的 ZIP 安装：在仓库根目录运行打包脚本，把生成的 ZIP 解压到上面的 skills 目录即可。
 
 ```bash
-bash pack.sh        # 默认在项目上级目录生成 sporttery-2c1-v1.20.0.zip
+bash pack.sh        # 默认在项目上级目录生成 sporttery-2c1-v1.21.0.zip
 ```
 
 打包需要 Node.js 18+，并支持 `zip`、Python 3 或 PowerShell。`pack.sh` 从 `SKILL.md` 读取技能名和版本号，先检查文档引用、README 版本、脚本语法（入口 mjs、模型桥接 py、映射表 JSON）、教训标签和示例格式，并运行离线回归。归档包含入口脚本、模型锚桥接与映射表（`scripts/model/`）、技能文档、示例和教训；不包含测试、旧 ZIP 或本地分析数据；解压后会核对内容并试运行入口。ZIP 只在本地生成，由 `.gitignore` 忽略，不提交到仓库。**模型锚零安装**（纯 Python 标准库，任意 Python 3 即可），不装 Python 则技能行为与旧版完全一致。
@@ -385,10 +385,14 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 ├── scripts/
 │   ├── sporttery_2c1.mjs         # fetch / model / calc / results / calibrate / lessons 工具（无依赖，Node 18+）
 │   └── model/                    # 模型锚（v1.19.0+：俱乐部泊松）
-│       ├── model_bridge.py       # 桥接调度（stdin/stdout JSON / 映射校验 / 数据抓取缓存 / 报告组装）
+│       ├── model_bridge.py       # 桥接调度（stdin/stdout JSON / 映射校验 / 报告组装）
 │       ├── club_poisson.py       # 泊松锚核心（λ 公式改编自 football-analysis MIT 代码，含署名）
 │       ├── clubs_zh2en.json      # 俱乐部中文名 → xG 基准英文名映射（12 联赛 216 队 + 别名）
-│       └── leagues_zh2en.json    # 联赛白名单（club: 攻防/xG 基准键）+ _intlNames ⚑标记名单
+│       ├── leagues_zh2en.json    # 联赛白名单（club: 攻防/xG 基准键）+ _intlNames ⚑标记名单
+│       └── baseline/             # 内置基准快照（v1.21.0，零网络零收缩）
+│           ├── league-base-20260816.json   # 17 联赛攻防基准
+│           ├── league-xg-20260914.json     # 12 联赛 216 队状态数据
+│           └── BASELINE.md                 # 来源、许可与更新方法
 │           ├── src/ models/ data/processed/   # 上游推理代码 + 校准模型 + 赛果 parquet
 │           ├── LICENSE           # 上游 CC0 许可证
 │           └── UPSTREAM.md       # 来源、打包时点与刷新方式
@@ -410,6 +414,7 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 
 | 版本 | 日期 | 主要变更 |
 |------|------|----------|
+| v1.21.0 | 2026-12-14 | **内置基准快照（零网络、不随时间收缩）**：把 football-analysis 的当前基准数据打进技能（`scripts/model/baseline/`：联赛攻防基准 20260816 + 联赛xG基准 20260914，17 联赛/12 联赛 216 队，ASCII 重命名内容不变，溯源与许可见 `baseline/BASELINE.md`）。① `club_poisson.py`/`model_bridge.py` 移除全部联网抓取/缓存逻辑（`--offline` 参数随之删除）——model 子命令从此**无任何网络依赖**；② **移除状态时效收缩**：状态指数永远按内置快照全额使用（v1.19.0 的 ≤30 天全额→120 天停用衰减不再存在），证据行只标「含状态」/「纯基准」——快照是 λ 计算的时点口径，解读注意状态数据截至日期；③ 置信规则不变：只有「攻防基准快照+双方状态齐全」可作 evidence（≤4pp 上限照旧），纯基准/近似参数/映射缺失低置信；④ 快照更新方法：换 baseline 文件 + 改 club_poisson.py 三个常量（BASELINE.md 有步骤）。回归测试改用内置数据断言（19/19 过，桥接测试 165ms 无网络）。**许可提示**：两个 JSON 为上游内容材料（保留所有权利），按引用方式内置并署名，技能包不得商用；守门阈值与既有铁律不变 |
 | v1.20.0 | 2026-12-14 | **移除国际赛 ML 锚（Match_Prediction 集成整体下线）**：按用户决定删除全部国际赛模型与代码——`scripts/model/vendor/`（27MB 模型快照）、`teams_zh2en.json`（国家队映射）、`--model-dir`/venv 探测、ML 评估路径、MCMC 降级/数据新鲜度校验等（约 −1500 行 + −27MB）。**保留俱乐部泊松锚并升级为唯一模型锚**：桥接更名 `intl_bridge.py` → `model_bridge.py` 并重写为纯 Python 标准库（无第三方依赖——任意 Python 3 即可运行，零安装）；`leagues_zh2en.json` 去 intl 配置、`_intlNames` 名单仅保留 fetch ⚑国际赛标记（检索视角提示，无模型）；calc 移除 ML 字段（ratingsMode/degraded/evidenceValid），模型锚显示统一〔泊松〕；报告新增 dataSources 溯源块。v1.19.0 的俱乐部泊松锚行为不变（λ=联赛基准×状态指数×主场系数、状态时效收缩、纯基准低置信、≤4pp 保守上限）。回归测试重构为全 club 口径（19/19 过）；pack.sh 白名单相应精简（32→20 文件）。守门阈值与既有铁律不变 |
 | v1.19.0 | 2026-12-14 | **新增俱乐部泊松锚（结合 [football-analysis](https://github.com/MattCheng23/football-analysis) 项目）**：模型锚从"仅国际赛"扩展到俱乐部白名单联赛。① λ 公式与联赛参数改编自其 MIT 代码 `poisson_predict.py`（V10.36，含署名）：λ = 联赛攻防基准 × 状态指数(60% 吸收阻尼+限幅) × 主场系数 → 独立泊松网格 → 1X2/净胜球/让球线覆盖/比分 TOP3；② 状态数据取自其「联赛xG基准」每队主/客场场均进失（12 联赛 216 队，`clubs_zh2en.json` 全量映射+别名，216/216 校验通过）；③ **许可合规**：基准/xG JSON 为上游内容材料（保留所有权利）——只做运行时抓取（直连→镜像）+ 本地缓存 + 报告内署名，**不入库不分发**；④ **状态时效收缩**（本仓库新设计，与 λ 收缩同哲学）：xG 快照越旧状态权重越线性衰减（≤30 天全额→120 天停用），证据行标注「含状态(时效收缩×f)」/「纯基准」；⑤ **保守置信**：只有基准 JSON+双方状态齐全的泊松锚可作 evidence，纯基准/近似参数/映射缺失 → 低置信（calc 拒收，仅研究参考）；⑥ `leagues_zh2en.json` 拆 intl/club 两段（intl 语义不变），bridge 按 kind 路由，报告新增 clubData 溯源块与 kinds 字段，模型表加 ML/泊松标记列，calc 模型锚行显示〔ML〕/〔泊松〕。新增离线双锚桥接回归测试（8/8 过）。守门阈值与既有铁律不变 |
 | v1.18.0 | 2026-12-14 | **内置模型分发（自包含）**：把 Match_Prediction 的推理子集快照打进技能包与仓库（`scripts/model/vendor/`，CC0 许可，来源与打包时点见其 `UPSTREAM.md`）——上游训练好的校准 1X2 模型（25MB joblib）+ 编码器 + 期望进球回归器 + 赛果 parquet（已刷新至 2026-11-17）+ 推理代码 4 个文件，共约 27MB。`resolveModelDir` 兜底顺序变为：`--model-dir` > 环境变量 > 本地配置 > **内置 vendor**——装好 Python 推理依赖（约 10 分钟、无训练）技能即可跑模型锚，不再需要外部 Match_Prediction 目录；`findModelPython` 支持 venv/conda 两种布局。`pack.sh` 白名单纳入 12 个 vendor 文件（逐个校验进归档），`.gitignore` 排除 `vendor/.venv/`。**降级模式仍为默认**（上游 MCMC 评级文件未随其仓库分发，vendor 内为空占位；升级完整模式见 model-guide.md 可选章节——默认不训练）。SKILL.md/README/model-guide 同步；守门阈值与既有铁律不变 |

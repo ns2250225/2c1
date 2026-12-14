@@ -17,7 +17,8 @@ OUTPUT_DIR="${1:-$(dirname "$SCRIPT_DIR")}"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
 ZIP_FILE="$OUTPUT_DIR/$SKILL_NAME-v$SKILL_VERSION.zip"
 
-RUNTIME=(scripts/sporttery_2c1.mjs scripts/model/model_bridge.py scripts/model/club_poisson.py scripts/model/clubs_zh2en.json scripts/model/leagues_zh2en.json)
+RUNTIME=(scripts/sporttery_2c1.mjs scripts/model/model_bridge.py scripts/model/club_poisson.py scripts/model/clubs_zh2en.json scripts/model/leagues_zh2en.json
+  scripts/model/baseline/league-base-20260816.json scripts/model/baseline/league-xg-20260914.json scripts/model/baseline/BASELINE.md)
 shopt -s nullglob
 REFS=(references/fallback-report.md references/methodology.md references/review-calibrate.md references/model-guide.md)
 LESSONS=(lessons/*.md)

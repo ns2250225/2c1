@@ -45,8 +45,9 @@ const HTTP_HEADERS = {
 };
 
 // ---------------- 俱乐部泊松模型锚（football-analysis 桥接，v1.19.0；v1.20.0 起为唯一锚） ----------------
-// λ 公式改编自 MattCheng23/football-analysis（MIT 代码，含署名）；基准/xG 数据为其
-// 内容材料（保留所有权利），运行时引用 + 本地缓存 + 报告内署名，不入库。
+// λ 公式改编自 MattCheng23/football-analysis（MIT 代码，含署名）；基准/xG 数据为
+// **内置快照**（scripts/model/baseline/，随技能分发，v1.21.0 起不再联网抓取、
+// 不随时间收缩——状态指数永远按快照全额使用）。
 // 定位：分歧筛查指引 + 净胜球定量参考 + 受限 [数据] 类证据——模型大概率不比市场准，
 // 模型证据单独最多支撑 dev +4pp（够不到 +8% 铁线），永远不可能只靠模型出票；
 // 纯基准/近似参数/映射缺失的锚为低置信（仅研究参考）；真实增益由 calibrate 的
@@ -760,10 +761,10 @@ async function fetchMatches() {
 // ---------------- model（俱乐部泊松模型锚） ----------------
 // λ = 联赛攻防基准 × 状态指数 × 主场系数 → 泊松网格（公式改编自
 // MattCheng23/football-analysis 的 MIT 代码 poisson_predict.py V10.36，含署名；
-// 基准/xG 数据为其内容材料，运行时引用 + 本地缓存 + 报告内署名，不入库）。
+// 基准/xG 数据为内置快照（baseline/，随技能分发），不联网、不随时间收缩）。
 // 产出 sporttery-model-<业务日>.json：每场模型概率 vs 市场公允的分歧、净胜球
 // 泊松参考、置信度与规范证据行（picks.json 引用时必须逐字复制，calc 字节级校验）。
-// 纯 Python 标准库即可运行（无第三方依赖）；不改变任何封顶与铁律。
+// 纯 Python 标准库即可运行（无第三方依赖、无网络依赖）；不改变任何封顶与铁律。
 
 function findPython() {
   const probe = spawnSync("python", ["-c", "print('ok')"], { encoding: "utf8", timeout: 15000 });
@@ -775,7 +776,7 @@ function findPython() {
 
 function runModelDoctor() {
   const py = findPython();
-  console.log(py ? `Python：✅ ${py}（俱乐部泊松锚只需标准库，无第三方依赖）` : "Python：❌ 未找到 python/python3（任意 Python 3 均可，见 references/model-guide.md）");
+  console.log(py ? `Python：✅ ${py}（俱乐部泊松锚只需标准库，无第三方依赖、无网络依赖）` : "Python：❌ 未找到 python/python3（任意 Python 3 均可，见 references/model-guide.md）");
   if (!py) return;
   const probe = spawnSync(
     py,
@@ -786,11 +787,9 @@ function runModelDoctor() {
         "from pathlib import Path\n" +
         "base = Path(sys.argv[1])\n" +
         "out = {}\n" +
-        "for name in ('leagues_zh2en.json', 'clubs_zh2en.json', 'club_poisson.py', 'model_bridge.py'):\n" +
+        "for name in ('leagues_zh2en.json', 'clubs_zh2en.json', 'club_poisson.py', 'model_bridge.py',\n" +
+        "             'baseline/league-base-20260816.json', 'baseline/league-xg-20260914.json'):\n" +
         "    out[name] = (base / name).exists()\n" +
-        "import os\n" +
-        "for cache in ('sporttery-league-base-cache.json', 'sporttery-xg-base-cache.json'):\n" +
-        "    out[cache] = os.path.exists(cache)\n" +
         "print(json.dumps(out))",
       MODEL_DIR,
     ],
@@ -807,7 +806,9 @@ function runModelDoctor() {
     console.log(`${info[name] ? "✅" : "❌"} scripts/model/${name}`);
   }
   console.log(
-    `基准缓存：${info["sporttery-league-base-cache.json"] || info["sporttery-xg-base-cache.json"] ? "有本地缓存（抓取失败时的兜底）" : "无缓存（首次运行会联网抓取上游基准；需要代理时先设 HTTPS_PROXY）"}`
+    info["baseline/league-base-20260816.json"] && info["baseline/league-xg-20260914.json"]
+      ? "内置基准快照：✅ 攻防基准(20260816) + xG基准(20260914)——不联网、不随时间收缩"
+      : "❌ 内置基准快照缺失（scripts/model/baseline/，见 references/model-guide.md）"
   );
 }
 
