@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
 const script = fileURLToPath(new URL('../scripts/sporttery_2c1.mjs', import.meta.url));
-const modelDir = fileURLToPath(new URL('../scripts/model/', import.meta.url));
+const modelDir = fileURLToPath(new URL('../scripts/', import.meta.url));
 const clubsMap = join(modelDir, 'clubs_zh2en.json');
 const leaguesMap = join(modelDir, 'leagues_zh2en.json');
 const beijing = (offset = 0) => new Date(Date.now() + 8 * 3600000 + offset).toISOString();

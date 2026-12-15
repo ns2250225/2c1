@@ -19,16 +19,16 @@ node <skill目录>/scripts/sporttery_2c1.mjs model --doctor
 ## 二、状态数据链路（三级降级，逐场显式标注）
 
 1. **实时采集**（唯一可作 evidence 的口径）：`fotmob_collect.py` 按请求涉及的白名单联赛抓 `https://www.fotmob.com/leagues/{id}/results/{slug}`（`__NEXT_DATA__` → `fixtures.allMatches` 全赛季赛果），算每队**联赛内最近 5 场主/客场**场均进失（finished 场次按时间序，样本 <2 视为无状态；**权威比分只用 `status.scoreStr`**——上游踩坑记录：点球大战场次 API 的 score 字段会返回点球比分）。运行内按联赛去重，不做跨运行缓存——"每次运行实时采集"。
-2. **快照回退**：采集失败 / 队名未命中 / 样本不足 → 回退内置 xG 快照（`baseline/league-xg-20260914.json`，12 联赛 216 队）。**快照数据已过期 → 一律低置信，仅研究参考，绝不冒充实时**。
+2. **快照回退**：采集失败 / 队名未命中 / 样本不足 → 回退内置 xG 快照（`scripts/league-xg-20260914.json`，12 联赛 216 队）。**快照数据已过期 → 一律低置信，仅研究参考，绝不冒充实时**。
 3. **纯基准**：无任何状态数据 → 纯联赛基准锚（低置信）。
 
 采集完全失败不中断流程：该场回退快照/纯基准，报告 `dataSources.liveCollection.failed` 列出失败联赛与原因；`notes` 逐场写明降级原因。
 
 ## 三、内置基准与许可（重要）
 
-- **联赛攻防基准**：`scripts/model/baseline/league-base-20260816.json`（17 联赛 hg/ag 主客场基准，随技能分发）——λ 的基准层，静态参数。缺该联赛 → 内置近似参数（PARAMS，改编自上游 MIT 代码）→ **低置信**。
-- **xG 回退快照**：`baseline/league-xg-20260914.json`（12 联赛 216 队）——仅实时采集失败时的回退数据源。来源与更新方法见 `baseline/BASELINE.md`。
-- **许可**：两个 JSON 为上游的**内容材料，保留所有权利**（欢迎引用须注明来源，禁止商业使用与再分发）——按**引用方式**内置并明确署名（bridge 报告的 `dataSources.attribution` 与 `baseline/BASELINE.md`）；**技能包不得用于商业用途**；上游作者要求调整引用方式时应配合（更新或移除快照）。
+- **联赛攻防基准**：`scripts/league-base-20260816.json`（17 联赛 hg/ag 主客场基准，随技能分发；模型文件平铺在 `scripts/` 下，不得再建子目录）——λ 的基准层，静态参数。缺该联赛 → 内置近似参数（PARAMS，改编自上游 MIT 代码）→ **低置信**。
+- **xG 回退快照**：`scripts/league-xg-20260914.json`（12 联赛 216 队）——仅实时采集失败时的回退数据源。来源与更新方法见 `scripts/BASELINE.md`。
+- **许可**：两个 JSON 为上游的**内容材料，保留所有权利**（欢迎引用须注明来源，禁止商业使用与再分发）——按**引用方式**内置并明确署名（bridge 报告的 `dataSources.attribution` 与 `scripts/BASELINE.md`）；**技能包不得用于商业用途**；上游作者要求调整引用方式时应配合（更新或移除快照）。
 
 ## 四、覆盖范围与置信规则（calc 强制）
 
@@ -47,9 +47,9 @@ node <skill目录>/scripts/sporttery_2c1.mjs model --doctor
 
 **内置基准/回退快照**（上游仓库更新 `01_当前模型/` 的基准 JSON 后）：
 
-1. 下载新的 JSON 到 `scripts/model/baseline/`，按 ASCII 命名（`league-base-<YYYYMMDD>.json` / `league-xg-<YYYYMMDD>.json`）；
-2. 更新 `scripts/model/club_poisson.py` 顶部的 `LEAGUE_BASE_FILE` / `XG_FILE` / `XG_DATA_DATE` 三个常量；
-3. 更新 `baseline/BASELINE.md` 的表格与日期；
+1. 下载新的 JSON 到 `scripts/`，按 ASCII 命名（`league-base-<YYYYMMDD>.json` / `league-xg-<YYYYMMDD>.json`）；
+2. 更新 `scripts/club_poisson.py` 顶部的 `LEAGUE_BASE_FILE` / `XG_FILE` / `XG_DATA_DATE` 三个常量；
+3. 更新 `scripts/BASELINE.md` 的表格与日期；
 4. 重跑 `model --doctor` 与回归测试。
 
 **FotMob 通道**：联赛 id/slug 变了就改 `leagues_zh2en.json` 的 `fotmob` 字段（发现渠道：重定向提示法，见上节）。
@@ -62,7 +62,7 @@ model --data sporttery-matches-<日>.json [--out FILE] [--divergence-pp 8] [--fo
     --form-file：离线回放（跳过联网；文件格式 = fotmob_collect.collect() 输出，键为竞彩联赛名）
 model --doctor
     环境自检：Python / curl / 映射表·桥接·采集模块 / 内置基准快照完整性
-python -I scripts/model/fotmob_collect.py --config scripts/model/leagues_zh2en.json --leagues 英超,西甲
+python -I scripts/fotmob_collect.py --config scripts/leagues_zh2en.json --leagues 英超,西甲
     采集模块自检：只抓指定联赛并打印采集 JSON（stderr 显示进度）
 calc --model sporttery-model-<日>.json ...
     启用模型锚校验：model:// 逐字比对 + 置信度检查 + 保守上限 + 快照记录模型字段

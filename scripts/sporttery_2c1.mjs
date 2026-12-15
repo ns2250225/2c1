@@ -48,12 +48,14 @@ const HTTP_HEADERS = {
 // λ 公式改编自 MattCheng23/football-analysis（MIT 代码，含署名）。v1.22.0 起**状态数据每次
 // 运行实时采集**（fotmob_collect.py 按上游采集方案「方案A」抓 FotMob 联赛赛果 SSR 页，算
 // 每队联赛内近 5 主/客场场均进失；采集失败回退内置 xG 快照→低置信，或纯基准锚）；联赛攻防
-// 基准为内置快照（scripts/model/baseline/，随技能分发）。
+// 基准为内置快照（scripts/ 下 league-base/league-xg JSON，随技能分发；技能包仅支持两级目录，
+// scripts/ 目录扁平，不得再建子目录）。
 // 定位：分歧筛查指引 + 净胜球定量参考 + 受限 [数据] 类证据——模型大概率不比市场准，
 // 模型证据单独最多支撑 dev +4pp（够不到 +8% 铁线），永远不可能只靠模型出票；
 // 快照回退/纯基准/近似参数/映射缺失的锚为低置信（仅研究参考）；真实增益由 calibrate 的
 // 模型锚分组用赛果回答，长期跑输就收紧或停用。
-const MODEL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "model");
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const MODEL_DIR = SCRIPT_DIR; // 模型锚桥接与映射表/快照同在 scripts/（扁平，两级目录约束）
 const MODEL_ANCHOR_CAP_PP = 4; // 模型锚单独支撑的偏离上限（pp），保守红线
 const MODEL_REF_RE = /model:\/\/[^\s"'<>）】]+/;
 
@@ -763,7 +765,7 @@ async function fetchMatches() {
 // λ = 联赛攻防基准 × 状态指数 × 主场系数 → 泊松网格（公式改编自
 // MattCheng23/football-analysis 的 MIT 代码 poisson_predict.py V10.36，含署名）。
 // v1.22.0：状态数据每次运行**实时采集**（FotMob 联赛赛果 SSR，方案A；采集失败回退
-// 内置xG快照→低置信）；攻防基准为内置快照（baseline/，随技能分发）。
+// 内置xG快照→低置信）；攻防基准为内置快照（scripts/ 下 league-base JSON，随技能分发）。
 // 产出 sporttery-model-<业务日>.json：每场模型概率 vs 市场公允的分歧、净胜球
 // 泊松参考、置信度与规范证据行（picks.json 引用时必须逐字复制，calc 字节级校验）。
 // 纯 Python 标准库即可运行（无第三方依赖）；不改变任何封顶与铁律。
@@ -803,7 +805,7 @@ function runModelDoctor() {
         "out = {}\n" +
         "for name in ('leagues_zh2en.json', 'clubs_zh2en.json', 'club_poisson.py', 'model_bridge.py',\n" +
         "             'fotmob_collect.py',\n" +
-        "             'baseline/league-base-20260816.json', 'baseline/league-xg-20260914.json'):\n" +
+        "             'league-base-20260816.json', 'league-xg-20260914.json'):\n" +
         "    out[name] = (base / name).exists()\n" +
         "print(json.dumps(out))",
       MODEL_DIR,
@@ -818,12 +820,12 @@ function runModelDoctor() {
     return;
   }
   for (const name of ["leagues_zh2en.json", "clubs_zh2en.json", "club_poisson.py", "model_bridge.py", "fotmob_collect.py"]) {
-    console.log(`${info[name] ? "✅" : "❌"} scripts/model/${name}`);
+    console.log(`${info[name] ? "✅" : "❌"} scripts/${name}`);
   }
   console.log(
-    info["baseline/league-base-20260816.json"] && info["baseline/league-xg-20260914.json"]
+    info["league-base-20260816.json"] && info["league-xg-20260914.json"]
       ? "内置基准快照：✅ 攻防基准(20260816) + xG回退快照(20260914，仅实时采集失败时回退，低置信)"
-      : "❌ 内置基准快照缺失（scripts/model/baseline/，见 references/model-guide.md）"
+      : "❌ 内置基准快照缺失（scripts/ 下 league-base/league-xg JSON，见 references/model-guide.md）"
   );
 }
 

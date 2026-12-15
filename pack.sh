@@ -17,8 +17,9 @@ OUTPUT_DIR="${1:-$(dirname "$SCRIPT_DIR")}"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
 ZIP_FILE="$OUTPUT_DIR/$SKILL_NAME-v$SKILL_VERSION.zip"
 
-RUNTIME=(scripts/sporttery_2c1.mjs scripts/model/model_bridge.py scripts/model/club_poisson.py scripts/model/fotmob_collect.py scripts/model/clubs_zh2en.json scripts/model/leagues_zh2en.json
-  scripts/model/baseline/league-base-20260816.json scripts/model/baseline/league-xg-20260914.json scripts/model/baseline/BASELINE.md)
+# 平台约束：Skill 包仅支持两级目录（根目录/二级目录/文件），模型锚文件全部平铺在 scripts/ 下
+RUNTIME=(scripts/sporttery_2c1.mjs scripts/model_bridge.py scripts/club_poisson.py scripts/fotmob_collect.py scripts/clubs_zh2en.json scripts/leagues_zh2en.json
+  scripts/league-base-20260816.json scripts/league-xg-20260914.json scripts/BASELINE.md)
 shopt -s nullglob
 REFS=(references/fallback-report.md references/methodology.md references/review-calibrate.md references/model-guide.md)
 LESSONS=(lessons/*.md)
@@ -44,10 +45,10 @@ done
 # 映射表完整性：俱乐部映射不得含空值，联赛表 club 项需 base，_intlNames 为字符串数组
 node -e "
 const fs = require('fs');
-const cm = JSON.parse(fs.readFileSync('scripts/model/clubs_zh2en.json', 'utf8'));
+const cm = JSON.parse(fs.readFileSync('scripts/clubs_zh2en.json', 'utf8'));
 const ckeys = Object.keys(cm).filter((k) => !k.startsWith('_'));
 if (!ckeys.length || ckeys.some((k) => typeof cm[k] !== 'string' || !cm[k].trim())) { console.error('clubs_zh2en.json 存在空映射'); process.exit(1); }
-const lg = JSON.parse(fs.readFileSync('scripts/model/leagues_zh2en.json', 'utf8'));
+const lg = JSON.parse(fs.readFileSync('scripts/leagues_zh2en.json', 'utf8'));
 for (const [k, v] of Object.entries(lg)) {
   if (k.startsWith('_')) continue;
   if (v.kind !== 'club' || typeof v.base !== 'string' || !v.base) { console.error('leagues_zh2en.json club 项不完整: ' + k); process.exit(1); }
@@ -91,6 +92,13 @@ for item in "${INCLUDES[@]}"; do
   mkdir -p "$(dirname "$target")"
   COPYFILE_DISABLE=1 cp "$item" "$target"
 done
+# 平台硬性约束：Skill 包仅支持两级目录（根目录/二级目录/文件）——发现更深嵌套直接报错
+while IFS= read -r -d '' staged; do
+  rel="${staged#"$STAGE/$SKILL_NAME/"}"
+  case "$rel" in
+    */*/*) fail "包内路径超过两级目录（根目录/二级目录/文件）：$rel" ;;
+  esac
+done < <(find "$STAGE/$SKILL_NAME" -type f -print0)
 ARCHIVE="$STAGE/archive.zip"
 node "$STAGE/$SKILL_NAME/scripts/sporttery_2c1.mjs" >/dev/null
 
@@ -128,8 +136,9 @@ diff -qr "$STAGE/$SKILL_NAME" "$STAGE/verified/$SKILL_NAME"
 HELP="$(node "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs")"
 [[ "$HELP" == *'--mode daily-required|strict'* ]] || fail '归档入口缺少推荐模式'
 grep -Fq 'model_bridge.py' "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs" || fail '归档缺少模型锚桥接接入'
-[ -f "$STAGE/verified/$SKILL_NAME/scripts/model/model_bridge.py" ] || fail '归档缺少 model_bridge.py'
-[ ! -d "$STAGE/verified/$SKILL_NAME/scripts/model/vendor" ] || fail '归档不应包含 vendor（国际赛 ML 已移除）'
+[ -f "$STAGE/verified/$SKILL_NAME/scripts/model_bridge.py" ] || fail '归档缺少 model_bridge.py'
+[ ! -d "$STAGE/verified/$SKILL_NAME/scripts/vendor" ] || fail '归档不应包含 vendor（国际赛 ML 已移除）'
+[ ! -d "$STAGE/verified/$SKILL_NAME/scripts/model" ] || fail '归档不应包含 scripts/model 子目录（两级目录约束）'
 for doc in SKILL.md README.md; do
   grep -Fq 'daily-required' "$STAGE/verified/$SKILL_NAME/$doc" || fail "$doc 缺少每日模式说明"
 done

@@ -12,10 +12,10 @@
 「方案 A」抓 FotMob 联赛赛果 SSR 页，算每队联赛内近 5 主/客场场均进失——与上游
 team_form.py 同口径）：
   ① 实时采集成功（双侧样本 ≥2）→ 含状态·实时（唯一可作 evidence 的口径）
-  ② 实时采集失败/队名未命中/样本不足 → 回退**内置xG快照**（baseline/league-xg-20260914.json，
+  ② 实时采集失败/队名未命中/样本不足 → 回退**内置xG快照**（league-xg-20260914.json，
      数据已过期 → 低置信，仅研究参考）
   ③ 无任何状态数据 → 纯联赛基准锚（低置信）
-  - 联赛攻防基准 = 内置快照 baseline/league-base-20260816.json（上游内容材料，保留所有权利，
+  - 联赛攻防基准 = 内置快照 league-base-20260816.json（上游内容材料，保留所有权利，
     引用须注明来源）；快照缺某联赛 → 内置近似参数（PARAMS，改编自上游 MIT 代码）→ 低置信
 
 状态指数：实时 form 的场均进失 ÷ 联赛基准 hg/ag（英文名经 clubs_zh2en.json 反查，
@@ -28,9 +28,10 @@ import sys
 from pathlib import Path
 
 BRIDGE_DIR = Path(__file__).resolve().parent
-BASELINE_DIR = BRIDGE_DIR / "baseline"
+# 快照与脚本同目录（技能包两级目录约束，scripts/ 下不得再嵌套子目录）
+BASELINE_DIR = BRIDGE_DIR
 
-# 内置基准/回退快照（更新方法见 baseline/BASELINE.md）
+# 内置基准/回退快照（更新方法见 scripts/BASELINE.md）
 LEAGUE_BASE_FILE = "league-base-20260816.json"
 XG_FILE = "league-xg-20260914.json"
 XG_DATA_DATE = "2026-09-14"  # 回退快照时点（低置信标注用）
