@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""俱乐部泊松锚 · 实时状态采集模块（每次运行联网采集，v1.22.0）。
+"""俱乐部泊松锚 · FotMob 方案A 采集通道（每次运行联网采集，v1.22.0；v1.23.0 起作为
+results_collect.py 多通道回退链的第 3 通道兜底）。
 
 采集通道改编自 MattCheng23/football-analysis（代码 MIT License, Copyright (c) 2026 MattCheng23）
 的采集方案（`01_当前模型/FotMob数据获取方案_20260816.md` 的「方案 A」与

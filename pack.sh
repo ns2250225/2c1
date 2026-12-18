@@ -18,7 +18,7 @@ OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
 ZIP_FILE="$OUTPUT_DIR/$SKILL_NAME-v$SKILL_VERSION.zip"
 
 # 平台约束：Skill 包仅支持两级目录（根目录/二级目录/文件），模型锚文件全部平铺在 scripts/ 下
-RUNTIME=(scripts/sporttery_2c1.mjs scripts/model_bridge.py scripts/club_poisson.py scripts/fotmob_collect.py scripts/clubs_zh2en.json scripts/leagues_zh2en.json
+RUNTIME=(scripts/sporttery_2c1.mjs scripts/model_bridge.py scripts/club_poisson.py scripts/results_collect.py scripts/fotmob_collect.py scripts/clubs_zh2en.json scripts/leagues_zh2en.json scripts/team_aliases.json
   scripts/league-base-20260816.json scripts/league-xg-20260914.json scripts/BASELINE.md)
 shopt -s nullglob
 REFS=(references/fallback-report.md references/methodology.md references/review-calibrate.md references/model-guide.md)
@@ -137,6 +137,8 @@ HELP="$(node "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs")"
 [[ "$HELP" == *'--mode daily-required|strict'* ]] || fail '归档入口缺少推荐模式'
 grep -Fq 'model_bridge.py' "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs" || fail '归档缺少模型锚桥接接入'
 [ -f "$STAGE/verified/$SKILL_NAME/scripts/model_bridge.py" ] || fail '归档缺少 model_bridge.py'
+[ -f "$STAGE/verified/$SKILL_NAME/scripts/results_collect.py" ] || fail '归档缺少 results_collect.py（多通道回退链采集模块）'
+[ -f "$STAGE/verified/$SKILL_NAME/scripts/team_aliases.json" ] || fail '归档缺少 team_aliases.json（fd/fxdl 队名别名表）'
 [ ! -d "$STAGE/verified/$SKILL_NAME/scripts/vendor" ] || fail '归档不应包含 vendor（国际赛 ML 已移除）'
 [ ! -d "$STAGE/verified/$SKILL_NAME/scripts/model" ] || fail '归档不应包含 scripts/model 子目录（两级目录约束）'
 for doc in SKILL.md README.md; do

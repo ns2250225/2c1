@@ -7,17 +7,19 @@
   - stdout 只写结果 JSON（诊断信息全部走 stderr，mjs 解析 stdout）
 
 职责：
-  1. **实时状态采集**（v1.22.0）：按请求里的白名单联赛调 fotmob_collect.py（改编自
-     MattCheng23/football-analysis 的采集方案，MIT 代码，含署名）——每次运行联网抓
-     FotMob 联赛赛果 SSR 页，算每队联赛内近 5 主/客场场均进失；运行内按联赛去重，
-     不做跨运行缓存。采集失败不中断：该场回退内置 xG 快照（低置信）或纯基准锚。
+  1. **实时状态采集**（v1.23.0 多通道回退链）：按请求里的白名单联赛调 results_collect.py——
+     每联赛按 fd（football-data.co.uk CSV）→ fxdl（fixturedownload.com JSON）→ fotmob
+     （FotMob 联赛赛果 SSR 方案A，改编自 MattCheng23/football-analysis，MIT 代码，含署名）
+     顺序尝试，首个成功通道生效；输出键为 FotMob 英文名（team_aliases.json 归一），
+     算每队联赛内近 5 主/客场场均进失；运行内按联赛去重，不做跨运行缓存。
+     采集失败不中断：该场回退内置 xG 快照（低置信）或纯基准锚。
   2. 竞彩俱乐部中文名 → FotMob 英文名（clubs_zh2en.json，与联赛页球队键全量核对一致）；
      映射不到的场次显式标注（低置信，不得作为 evidence）。
   3. λ 与泊松网格计算在 club_poisson.py（λ 公式改编自上游 MIT 代码 poisson_predict.py
      V10.36，含署名）。联赛攻防基准 = 内置快照（scripts/ 下 league-base JSON，上游内容材料，
      保留所有权利，按引用方式内置并署名）；缺该联赛 → 内置近似参数（低置信）。
   4. `--form-file <采集JSON>`：用本地采集数据文件替代实时联网（离线回归测试/复盘回放），
-     文件格式 = fotmob_collect.collect() 的输出（键为竞彩联赛名）。
+     文件格式 = results_collect.collect() 的输出（键为竞彩联赛名，兼容 fotmob_collect.collect()）。
   5. 为每场生成一条规范证据行（evidenceText）。引用模型锚必须逐字复制该行，
      calc 会做字节级比对 + model:// 引用解析，任何改动都会被拒收。
 """
@@ -36,7 +38,7 @@ LEAGUES_MAP_FILE = BRIDGE_DIR / "leagues_zh2en.json"
 
 sys.path.insert(0, str(BRIDGE_DIR))
 import club_poisson  # noqa: E402
-import fotmob_collect  # noqa: E402
+import results_collect  # noqa: E402
 
 try:
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -130,15 +132,15 @@ def main():
     log(f"内置基准：攻防 {base_src or '缺失（缺省联赛用内置近似参数）'}｜xG回退快照 {xg_src or '缺失'}")
 
     matches = req.get("matches") or []
-    # 采集去重：只抓本日请求涉及的、且有 fotmob 通道的联赛
+    # 采集去重：只抓本日请求涉及的、且有采集通道（fd/fxdl/fotmob）的联赛
     needed, seen = [], set()
     for m in matches:
         meta = leagues_map.get(m.get("league") or "") or {}
-        fm = meta.get("fotmob") or {}
         key = m.get("league") or ""
-        if fm.get("id") and key and key not in seen:
+        chans = {c: meta[c] for c in results_collect.CHANNEL_ORDER if isinstance(meta.get(c), dict)}
+        if chans and key and key not in seen:
             seen.add(key)
-            needed.append({"key": key, "id": fm["id"], "slug": fm.get("slug") or ""})
+            needed.append({"key": key, **chans})
 
     collected = {}
     status_mode = "live"
@@ -155,9 +157,9 @@ def main():
             if it["key"] not in collected:
                 collected[it["key"]] = {"error": "回放文件未含该联赛"}
     elif needed:
-        collected = fotmob_collect.collect(needed, log)
+        collected = results_collect.collect(needed, log)
     else:
-        log("本日请求无需实时采集（无带 fotmob 通道的联赛场次）")
+        log("本日请求无需实时采集（无带采集通道的联赛场次）")
 
     n_ok = sum(1 for v in collected.values() if isinstance(v, dict) and not v.get("error"))
     n_req = len(needed)
@@ -201,11 +203,13 @@ def main():
             "xgDataDate": club_poisson.XG_DATA_DATE,
             "statusMode": status_mode,
             "liveCollection": {
-                "channel": "FotMob 联赛赛果 SSR（方案A，Googlebot UA，改编自 MattCheng23/football-analysis 采集方案）",
+                "channel": "多通道回退链：fd(football-data.co.uk CSV) → fxdl(fixturedownload.com JSON) → FotMob SSR 方案A（Googlebot UA），逐联赛首个成功通道生效",
                 "requested": n_req, "ok": n_ok, "failed": failed,
+                "channelsUsed": {k: v.get("channel") for k, v in collected.items()
+                                 if isinstance(v, dict) and not v.get("error")},
             },
             "statusSummary": {"live": n_live, "snapshotFallback": n_snap, "baselineOnly": n_pure},
-            "attribution": "λ公式、状态口径与采集方案改编自 MattCheng23/football-analysis（MIT 代码 poisson_predict.py V10.36 / team_form.py / FotMob数据获取方案，含署名）；内置攻防基准与xG回退快照（league-base-20260816 / league-xg-20260914）为上游内容材料（保留所有权利），按引用方式内置并署名，禁止商业使用与再分发",
+            "attribution": "λ公式、状态口径与采集方案改编自 MattCheng23/football-analysis（MIT 代码 poisson_predict.py V10.36 / team_form.py / FotMob数据获取方案，含署名）；赛果数据源为 football-data.co.uk / fixturedownload.com 免费公开数据（按引用方式使用）；内置攻防基准与xG回退快照（league-base-20260816 / league-xg-20260914）为上游内容材料（保留所有权利），按引用方式内置并署名，禁止商业使用与再分发",
         },
         "gridNote": "独立泊松近似（无 Dixon-Coles 修正、无伤停输入），净胜球/大小球参考为粗粒度参考；状态口径=联赛内近5主/客场场均进失（实时采集）",
         "matches": out_matches,

@@ -103,6 +103,44 @@ test('映射表与桥接脚本随技能存在且结构完整', () => {
   assert.ok(!existsSync(join(modelDir, 'vendor')), 'vendor（国际赛 ML 模型）应已移除');
 });
 
+test('多通道采集配置与别名表（v1.23.0）：每联赛至少一通道，别名值必须存在于俱乐部映射', () => {
+  const lg = JSON.parse(readFileSync(leaguesMap, 'utf8'));
+  const cm = JSON.parse(readFileSync(clubsMap, 'utf8'));
+  const fotmobNames = new Set(Object.values(cm).filter((v) => typeof v === 'string'));
+  assert.ok(existsSync(join(modelDir, 'results_collect.py')), '缺少 results_collect.py（多通道回退链采集模块）');
+  const aliasesPath = join(modelDir, 'team_aliases.json');
+  assert.ok(existsSync(aliasesPath), '缺少 team_aliases.json（fd/fxdl 队名别名表）');
+  const al = JSON.parse(readFileSync(aliasesPath, 'utf8'));
+  for (const [k, v] of Object.entries(lg)) {
+    if (k.startsWith('_')) continue;
+    const chans = ['fd', 'fxdl', 'fotmob'].filter((c) => v[c]);
+    const channelLess = ['欧冠资格赛', '欧罗巴资格赛']; // 无通道恒为纯基准（SKILL.md 口径）
+    assert.ok(chans.length > 0 || channelLess.includes(k), `${k} 缺任何采集通道（fd/fxdl/fotmob）`);
+    if (v.fd) {
+      assert.equal(typeof v.fd.code, 'string', `${k} fd.code 应为字符串`);
+      assert.ok(['main', 'extra'].includes(v.fd.kind ?? 'main'), `${k} fd.kind 非法`);
+      assert.ok(!['韩K联', '韩职'].includes(k), `${k} 不得配置 fd 通道（fd 的 KOR.csv 实为挪威数据，2026-12-18 实测）`);
+    }
+    if (v.fxdl) assert.equal(typeof v.fxdl.slug, 'string', `${k} fxdl.slug 应为字符串`);
+    if (v.fotmob) assert.equal(typeof v.fotmob.id, 'number', `${k} fotmob.id 应为数字`);
+  }
+  // 别名完整性：目标必须是俱乐部映射里的 FotMob 名；键集合必须与联赛通道配置一致
+  for (const [chan, key] of [['fd', 'code'], ['fxdl', 'slug']]) {
+    for (const [code, tbl] of Object.entries(al[chan] || {})) {
+      assert.ok(Object.values(lg).some((v) => typeof v === 'object' && v?.[chan]?.[key] === code),
+        `${chan} 别名表存在未配置的联赛 ${code}`);
+      for (const [src, dst] of Object.entries(tbl || {})) {
+        assert.ok(fotmobNames.has(dst), `${chan}:${code} 别名 ${src}→${dst} 目标不在俱乐部映射表`);
+        assert.notEqual(src, dst, `${chan}:${code} 别名 ${src} 与目标相同（无需别名）`);
+      }
+    }
+  }
+  assert.ok(Object.keys(al.fd?.E0 || {}).includes('Man City'), '英超 fd 别名应含 Man City');
+  assert.equal(al.fd?.E0?.['Man City'], 'Manchester City');
+  assert.equal(al.fxdl?.['champions-league']?.Paris, 'Paris Saint-Germain', '欧冠 fxdl 别名 Paris 须消歧到 PSG');
+  assert.equal(al.fd?.USA?.['New York Red Bulls'], 'Red Bull New York');
+});
+
 test('URL 证据主项 + 模型锚印证：合格并写入快照 modelAnchor', (context) => {
   const { calc, line, urlEv } = fixture(context);
   const { result, out, prediction } = calc(
@@ -200,7 +238,7 @@ test('俱乐部泊松锚（实时采集桥接·离线回放集成）：实时→
       { matchNumStr: '测试003', home: '伯明翰', away: '布莱克本', league: '英冠', goalLine: -1, pMkt: { h: 0.41, d: 0.28, a: 0.31 } },
     ],
   };
-  // 合成回放文件（格式 = fotmob_collect.collect() 输出，键为竞彩联赛名）
+  // 合成回放文件（格式 = results_collect.collect() 输出，键为竞彩联赛名，兼容旧 fotmob_collect 格式）
   const formFile = join(root, 'collected.json');
   writeFileSync(formFile, JSON.stringify({
     英超: {

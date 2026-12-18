@@ -2,7 +2,7 @@
 
 本文件与两个快照 JSON 平铺在 `scripts/` 目录（技能包仅支持两级目录，scripts/ 下不得再嵌套子目录），是俱乐部泊松锚（`scripts/club_poisson.py` / `model_bridge.py`）使用的**内置基准/回退快照**，随技能打包分发。**数据来源**：[MattCheng23/football-analysis](https://github.com/MattCheng23/football-analysis) `01_当前模型/` 目录（打包时点 2026-12-14）。
 
-> **v1.22.0 起角色变化**：状态数据改为**每次运行实时采集**（`fotmob_collect.py`，FotMob 方案A）；两个快照降级为——① 攻防基准（λ 基准层，仍是必需静态参数）；② xG 快照仅作实时采集失败时的**回退数据源**（数据已过期 → 回退锚一律低置信，仅研究参考）。
+> **v1.22.0 起角色变化**：状态数据改为**每次运行实时采集**（v1.22.0 为 `fotmob_collect.py` 单通道；**v1.23.0 起为 `results_collect.py` 多通道回退链：fd → fxdl → FotMob 方案A**）；两个快照降级为——① 攻防基准（λ 基准层，仍是必需静态参数）；② xG 快照仅作实时采集失败时的**回退数据源**（数据已过期 → 回退锚一律低置信，仅研究参考）。
 
 ## 文件
 
@@ -26,4 +26,4 @@
 3. 更新本文件的表格与本段日期；
 4. 重跑 `model --doctor` 与回归测试。
 
-> **实时状态无需刷新**——每次运行从 FotMob 采集（方案A 联赛赛果 SSR，口径改编自上游 `team_form.py`：联赛内近 5 主/客场场均进失，权威比分只用 `status.scoreStr`）。若上游采集方案/口径调整，应同步 `fotmob_collect.py` 与 `club_poisson.py` 的注释与署名。
+> **实时状态无需刷新**——每次运行由 `results_collect.py` 多通道采集（fd 赛果 CSV → fxdl JSON → FotMob 方案A 兜底；口径同上游 `team_form.py`：联赛内近 5 主/客场场均进失；fotmob 通道权威比分只用 `status.scoreStr`）。若上游采集方案/口径调整，应同步 `results_collect.py`/`fotmob_collect.py` 与 `club_poisson.py` 的注释与署名。

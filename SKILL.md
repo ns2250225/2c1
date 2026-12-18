@@ -1,12 +1,12 @@
 ---
 name: sporttery-2c1
-version: 1.22.1
+version: 1.23.0
 display_name: 竞彩2串1 · 每日推荐与严格模式
 display_name_en: Sporttery 2C1 Daily and Strict Picks
 when_to_use: '用户提到足彩、竞彩、2串1、二串一、串关、正EV、凯利公式、仓位管理，或想让你推荐今天/明天可买的竞彩比赛组合、输出竞彩分析报告、赛后复盘赛果并校准判断时使用。'
 description: '竞彩足球 2串1、二串一、串关、正EV、凯利仓位、赛后复盘与校准。默认每日必出模式：抓取竞彩网可售赛事，核验盘外证据与实时赛单，按 A 正式、B 常规、C 弱证据顺序选一组跨联赛组合；俱乐部白名单联赛可用联赛基准泊松模型锚（分歧筛查 + 受限[数据]类证据，状态数据每次运行实时采集，联赛攻防基准内置随技能分发，纯标准库 Python 零安装运行）。用户要求仅正EV时走严格模式。'
 description_zh: '默认每日必出一组跨联赛竞彩2串1，证据或实时复核不足则说明原因；俱乐部联赛附带泊松模型锚研究指引；可切换严格正EV模式。'
-description_en: 'Football parlays: default daily-required mode chooses one evidence-backed cross-league combination after live checks, with an optional league-baseline Poisson model anchor for club leagues (live per-run status collection over FotMob, stdlib Python only). Strict mode only reports qualifying positive-EV picks.'
+description_en: 'Football parlays: default daily-required mode chooses one evidence-backed cross-league combination after live checks, with an optional league-baseline Poisson model anchor for club leagues (live per-run status collection via a multi-channel fallback chain: football-data.co.uk CSV → fixturedownload.com JSON → FotMob, stdlib Python only). Strict mode only reports qualifying positive-EV picks.'
 ---
 
 # 竞彩 2串1 · 每日推荐与严格模式
@@ -117,8 +117,8 @@ node <skill目录>/scripts/sporttery_2c1.mjs fetch --date YYYY-MM-DD
 node <skill目录>/scripts/sporttery_2c1.mjs model --data ./sporttery-matches-YYYY-MM-DD.json
 ```
 
-- **覆盖**：俱乐部白名单联赛（英超/西甲/意甲/德甲/法甲/荷甲/葡超/日职/韩K联/巴甲/挪超/瑞超/英冠/美职联/芬超/欧冠有 FotMob 实时采集通道；欧冠资格赛/欧罗巴资格赛无通道恒为纯基准，见 leagues_zh2en.json 的 `fotmob` 字段）。λ = 联赛攻防基准 × 状态指数 × 主场系数 → 泊松网格（公式改编自 [football-analysis](https://github.com/MattCheng23/football-analysis) MIT 代码，含署名）。**国际赛（⚑标记）无模型锚**——标记仅供检索视角提示（征召/大名单）。
-- **状态数据每次运行实时采集（v1.22.0）**：`fotmob_collect.py` 按上游采集方案「方案A」（FotMob 联赛赛果 SSR 页，Googlebot UA，**权威比分只用 status.scoreStr**）抓本日涉及的联赛，算每队**联赛内近 5 主/客场**场均进失（与上游 team_form.py 同口径），按联赛去重、不做跨运行缓存。纯 Python 标准库即可运行（任意 Python 3，无 venv/pip；传输用系统 curl，缺失自动降级 urllib）。**采集失败/队名未命中/样本不足 → 自动回退内置 xG 快照（20260914，数据已过期）或纯基准锚，全部显式标注绝不冒充实时**。未装 Python 时脚本明确报错——**如实注明「模型锚不可用」照常走 Step 4**。环境异常先跑 `model --doctor` 自检；离线回归/复盘回放用 `model --form-file <采集JSON>`。
+- **覆盖**：俱乐部白名单联赛（英超/西甲/意甲/德甲/法甲/荷甲/葡超/日职/韩K联/巴甲/挪超/瑞超/英冠/美职联/芬超/欧冠有实时采集通道（v1.23.0 多通道回退链，通道配置见 leagues_zh2en.json 的 `fd`/`fxdl`/`fotmob` 字段）；欧冠资格赛/欧罗巴资格赛无通道恒为纯基准）。λ = 联赛攻防基准 × 状态指数 × 主场系数 → 泊松网格（公式改编自 [football-analysis](https://github.com/MattCheng23/football-analysis) MIT 代码，含署名）。**国际赛（⚑标记）无模型锚**——标记仅供检索视角提示（征召/大名单）。
+- **状态数据每次运行实时采集（v1.23.0 多通道回退链）**：`results_collect.py` 每联赛按 **fd（football-data.co.uk 赛果 CSV，免费静态文件、无 key，实测覆盖 14/16 联赛）→ fxdl（fixturedownload.com JSON feed，补欧冠）→ FotMob 方案A（SSR 页，Googlebot UA，**权威比分只用 status.scoreStr**，兜底）** 顺序抓本日涉及的联赛（首个成功通道生效，报告 `liveCollection.channelsUsed` 记录逐联赛通道），算每队**联赛内近 5 主/客场**场均进失（与上游 team_form.py 同口径）；fd 简写名/fxdl 官方全称名经 `team_aliases.json` 归一为 FotMob 英文名（输出键不变）；按联赛去重、不做跨运行缓存。纯 Python 标准库即可运行（任意 Python 3，无 venv/pip；传输用系统 curl，缺失自动降级 urllib）。**韩K联无 fd/fxdl 免费替代源（fd 的 KOR.csv 实为挪威数据），仅 FotMob，失效时直接快照回退**。**采集失败/队名未命中/样本不足 → 自动回退内置 xG 快照（20260914，数据已过期）或纯基准锚，全部显式标注绝不冒充实时**。未装 Python 时脚本明确报错——**如实注明「模型锚不可用」照常走 Step 4**。环境异常先跑 `model --doctor` 自检；离线回归/复盘回放用 `model --form-file <采集JSON>`。
 - **输出**：每场**模型胜平负 vs 市场公允**、**最大分歧**（≥8pp 标 `★分歧`）、**λ 与净胜球参考**（主赢 2+/恰赢 1、比分 TOP3、实际让球线覆盖）、**规范证据行**，写 `./sporttery-model-<业务日>.json`。映射不上的场次自动退化为快照回退/纯基准锚并标注。
 - **置信规则**：**只有「实时状态双侧齐全 + 攻防基准快照」的泊松锚为高置信（含状态·实时）**；快照回退/纯基准/近似参数/映射缺失的泊松锚为低置信（⚠），calc 拒收为 evidence，只作研究与大小球/净胜球结构参考。
 - **用法边界**：① `★分歧` 场值得优先深查——模型不知道伤停/大名单/轮换等阵容信息，分歧常由这些解释（模型指出"哪里值得查"，检索解释"为什么"）；**分歧本身不是 evidence，不能直接填 dev**。② 净胜球参考给"净胜球边际"类证据补定量锚——仍须真实边际证据才能提交，参考不改任何封顶。③ 引用模型锚时把**规范证据行逐字复制**进 `picks.json` 的 evidence（calc 字节级校验），跑 `calc` 时加 `--model ./sporttery-model-<业务日>.json`。④ 模型锚单独最多支撑 dev +4pp，永不单独出票（见护栏表）。

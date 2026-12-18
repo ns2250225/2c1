@@ -1,0 +1,236 @@
+{
+  "_说明": "队名别名表：fd=football-data.co.uk 简写名 / fxdl=fixturedownload 官方全称名 → FotMob 英文名（clubs_zh2en.json 的值）。采集层归一后输出键仍为 FotMob 名，下游 model_bridge.resolve_live_form 零改动。键按通道分组的联赛代码/slug（与 leagues_zh2en.json 的 fd.code / fxdl.slug 一致）。已对照 2026-12-18 各通道全量队名核对；不在表内且与 FotMob 名不一致的源队名（如芬超 PK-35、欧冠非五大联赛小俱乐部）保持原名，实时查找未命中时按既有口径显式回退。",
+  "fd": {
+    "E0": {
+      "Bournemouth": "AFC Bournemouth",
+      "Brighton": "Brighton & Hove Albion",
+      "Coventry": "Coventry City",
+      "Hull": "Hull City",
+      "Ipswich": "Ipswich Town",
+      "Leeds": "Leeds United",
+      "Man City": "Manchester City",
+      "Man United": "Manchester United",
+      "Newcastle": "Newcastle United",
+      "Nott'm Forest": "Nottingham Forest",
+      "Tottenham": "Tottenham Hotspur"
+    },
+    "E1": {
+      "Birmingham": "Birmingham City",
+      "Blackburn": "Blackburn Rovers",
+      "Bolton": "Bolton Wanderers",
+      "Cardiff": "Cardiff City",
+      "Charlton": "Charlton Athletic",
+      "Derby": "Derby County",
+      "Lincoln": "Lincoln City",
+      "Norwich": "Norwich City",
+      "Preston": "Preston North End",
+      "QPR": "Queens Park Rangers",
+      "Stoke": "Stoke City",
+      "Swansea": "Swansea City",
+      "West Brom": "West Bromwich Albion",
+      "West Ham": "West Ham United",
+      "Wolves": "Wolverhampton Wanderers"
+    },
+    "SP1": {
+      "Alaves": "Deportivo Alavés",
+      "Ath Bilbao": "Athletic Club",
+      "Ath Madrid": "Atlético Madrid",
+      "Betis": "Real Betis",
+      "Celta": "Celta Vigo",
+      "Espanol": "Espanyol",
+      "La Coruna": "Deportivo A Coruña",
+      "Santander": "Racing Santander",
+      "Sociedad": "Real Sociedad",
+      "Vallecano": "Rayo Vallecano"
+    },
+    "I1": {},
+    "D1": {
+      "Bayern Munich": "Bayern München",
+      "Dortmund": "Borussia Dortmund",
+      "Ein Frankfurt": "Eintracht Frankfurt",
+      "FC Koln": "1. FC Köln",
+      "Hamburg": "Hamburger SV",
+      "Leverkusen": "Bayer Leverkusen",
+      "M'gladbach": "Borussia Mönchengladbach",
+      "Mainz": "Mainz 05",
+      "Stuttgart": "VfB Stuttgart"
+    },
+    "F1": {
+      "Paris SG": "Paris Saint-Germain"
+    },
+    "N1": {
+      "Den Haag": "ADO Den Haag",
+      "For Sittard": "Fortuna Sittard",
+      "Groningen": "FC Groningen",
+      "Heerenveen": "SC Heerenveen",
+      "Nijmegen": "NEC Nijmegen",
+      "Twente": "FC Twente",
+      "Utrecht": "FC Utrecht",
+      "Zwolle": "PEC Zwolle"
+    },
+    "P1": {
+      "Casa Pia": "Casa Pia AC",
+      "Estrela": "Estrela da Amadora",
+      "Guimaraes": "Vitória de Guimarães",
+      "Porto": "FC Porto",
+      "Sp Braga": "Braga",
+      "Sp Lisbon": "Sporting CP"
+    },
+    "JPN": {
+      "Chiba": "JEF United Chiba",
+      "Kyoto": "Kyoto Sanga FC",
+      "Machida": "Machida Zelvia",
+      "Mito": "Mito Hollyhock",
+      "Okayama": "Fagiano Okayama FC",
+      "Urawa Reds": "Urawa Red Diamonds",
+      "Verdy": "Tokyo Verdy",
+      "Yokohama F. Marinos": "Yokohama F.Marinos"
+    },
+    "NOR": {
+      "Bodo/Glimt": "Bodø/Glimt",
+      "HamKam": "Hamarkameratene",
+      "KFUM Oslo": "KFUM",
+      "Lillestrom": "Lillestrøm",
+      "Tromso": "Tromsø"
+    },
+    "SWE": {
+      "Goteborg": "IFK Göteborg",
+      "Halmstad": "Halmstads BK",
+      "Kalmar": "Kalmar FF"
+    },
+    "FIN": {
+      "Gnistan": "IF Gnistan",
+      "Inter Turku": "FC Inter Turku",
+      "Jaro": "FF Jaro",
+      "Lahti": "FC Lahti",
+      "Mariehamn": "IFK Mariehamn"
+    },
+    "BRA": {
+      "Athletico-PR": "Athletico Paranaense",
+      "Botafogo RJ": "Botafogo",
+      "Bragantino": "RB Bragantino",
+      "Chapecoense-SC": "Chapecoense",
+      "Flamengo RJ": "Flamengo",
+      "Vasco": "Vasco da Gama"
+    },
+    "USA": {
+      "Atlanta Utd": "Atlanta United",
+      "Charlotte": "Charlotte FC",
+      "Chicago Fire": "Chicago Fire FC",
+      "Houston Dynamo": "Houston Dynamo FC",
+      "Inter Miami": "Inter Miami CF",
+      "Los Angeles Galaxy": "LA Galaxy",
+      "New York City": "New York City FC",
+      "New York Red Bulls": "Red Bull New York",
+      "Seattle Sounders": "Seattle Sounders FC"
+    }
+  },
+  "fxdl": {
+    "epl": {
+      "Bournemouth": "AFC Bournemouth",
+      "Brighton": "Brighton & Hove Albion",
+      "Coventry": "Coventry City",
+      "Hull": "Hull City",
+      "Ipswich": "Ipswich Town",
+      "Leeds": "Leeds United",
+      "Man City": "Manchester City",
+      "Man Utd": "Manchester United",
+      "Newcastle": "Newcastle United",
+      "Nott'm Forest": "Nottingham Forest",
+      "Spurs": "Tottenham Hotspur"
+    },
+    "championship": {},
+    "la-liga": {
+      "Atlético de Madrid": "Atlético Madrid",
+      "CA Osasuna": "Osasuna",
+      "Celta": "Celta Vigo",
+      "Elche CF": "Elche",
+      "FC Barcelona": "Barcelona",
+      "Getafe CF": "Getafe",
+      "Levante UD": "Levante",
+      "Málaga CF": "Málaga",
+      "R. Racing Club": "Racing Santander",
+      "RC Deportivo": "Deportivo A Coruña",
+      "RCD Espanyol de Barcelona": "Espanyol",
+      "Sevilla FC": "Sevilla",
+      "Valencia CF": "Valencia",
+      "Villarreal CF": "Villarreal"
+    },
+    "serie-a": {
+      "Internazionale": "Inter"
+    },
+    "bundesliga": {
+      "1. FC Union Berlin": "Union Berlin",
+      "1. FSV Mainz 05": "Mainz 05",
+      "Bayer 04 Leverkusen": "Bayer Leverkusen",
+      "FC Augsburg": "Augsburg",
+      "FC Bayern München": "Bayern München",
+      "FC Schalke 04": "Schalke 04",
+      "SC Paderborn 07": "Paderborn",
+      "SV Elversberg": "Elversberg",
+      "SV Werder Bremen": "Werder Bremen",
+      "Sport-Club Freiburg": "Freiburg",
+      "TSG Hoffenheim": "Hoffenheim"
+    },
+    "ligue-1": {
+      "AJ Auxerre": "Auxerre",
+      "AS Monaco": "Monaco",
+      "Angers SCO": "Angers",
+      "ESTAC Troyes": "Troyes",
+      "FC Lorient": "Lorient",
+      "Havre Athletic Club": "Le Havre",
+      "LOSC Lille": "Lille",
+      "Le Mans FC": "Le Mans",
+      "OGC Nice": "Nice",
+      "Olympique Lyonnais": "Lyon",
+      "Olympique de Marseille": "Marseille",
+      "RC Lens": "Lens",
+      "RC Strasbourg Alsace": "Strasbourg",
+      "Stade Brestois 29": "Brest",
+      "Stade Rennais FC": "Rennes",
+      "Toulouse FC": "Toulouse"
+    },
+    "eredivisie": {
+      "AZ": "AZ Alkmaar",
+      "Excelsior Rotterdam": "Excelsior",
+      "N.E.C. Nijmegen": "NEC Nijmegen",
+      "PSV": "PSV Eindhoven",
+      "SC Cambuur": "Cambuur"
+    },
+    "primeira-liga": {
+      "Académico": "Académico Viseu",
+      "CD Nacional": "Nacional",
+      "Estoril Praia": "Estoril",
+      "Estrela Amadora": "Estrela da Amadora",
+      "FC Alverca": "Alverca",
+      "FC Arouca": "Arouca",
+      "FC Famalicão": "Famalicão",
+      "Gil Vicente FC": "Gil Vicente",
+      "Marítimo M.": "Marítimo",
+      "Moreirense FC": "Moreirense",
+      "Rio Ave FC": "Rio Ave",
+      "SC Braga": "Braga",
+      "SL Benfica": "Benfica",
+      "Vitória SC": "Vitória de Guimarães"
+    },
+    "mls": {
+      "D.C. United": "DC United",
+      "Los Angeles Football Club": "Los Angeles FC",
+      "Minnesota United FC": "Minnesota United",
+      "New York City Football Club": "New York City FC",
+      "St. Louis CITY SC": "St. Louis City",
+      "Vancouver Whitecaps FC": "Vancouver Whitecaps"
+    },
+    "champions-league": {
+      "Atleti": "Atlético Madrid",
+      "B. Dortmund": "Borussia Dortmund",
+      "Leipzig": "RB Leipzig",
+      "Man City": "Manchester City",
+      "Man Utd": "Manchester United",
+      "Paris": "Paris Saint-Germain",
+      "PSV": "PSV Eindhoven",
+      "Porto": "FC Porto",
+      "Stuttgart": "VfB Stuttgart"
+    }
+  }
+}

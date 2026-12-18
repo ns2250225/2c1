@@ -46,7 +46,8 @@ const HTTP_HEADERS = {
 
 // ---------------- 俱乐部泊松模型锚（football-analysis 桥接，v1.19.0；v1.20.0 起为唯一锚） ----------------
 // λ 公式改编自 MattCheng23/football-analysis（MIT 代码，含署名）。v1.22.0 起**状态数据每次
-// 运行实时采集**（fotmob_collect.py 按上游采集方案「方案A」抓 FotMob 联赛赛果 SSR 页，算
+// 运行实时采集**（v1.23.0 起为 results_collect.py 多通道回退链：fd（football-data.co.uk 赛果
+// CSV）→ fxdl（fixturedownload.com JSON）→ fotmob_collect.py 方案A（FotMob SSR 兜底），算
 // 每队联赛内近 5 主/客场场均进失；采集失败回退内置 xG 快照→低置信，或纯基准锚）；联赛攻防
 // 基准为内置快照（scripts/ 下 league-base/league-xg JSON，随技能分发；技能包仅支持两级目录，
 // scripts/ 目录扁平，不得再建子目录）。
@@ -803,8 +804,8 @@ function runModelDoctor() {
         "from pathlib import Path\n" +
         "base = Path(sys.argv[1])\n" +
         "out = {}\n" +
-        "for name in ('leagues_zh2en.json', 'clubs_zh2en.json', 'club_poisson.py', 'model_bridge.py',\n" +
-        "             'fotmob_collect.py',\n" +
+        "for name in ('leagues_zh2en.json', 'clubs_zh2en.json', 'team_aliases.json', 'club_poisson.py', 'model_bridge.py',\n" +
+        "             'results_collect.py', 'fotmob_collect.py',\n" +
         "             'league-base-20260816.json', 'league-xg-20260914.json'):\n" +
         "    out[name] = (base / name).exists()\n" +
         "print(json.dumps(out))",
@@ -819,7 +820,7 @@ function runModelDoctor() {
     console.log(`桥接文件探测失败：${(probe.stderr || "").trim().split("\n").pop() ?? ""}`);
     return;
   }
-  for (const name of ["leagues_zh2en.json", "clubs_zh2en.json", "club_poisson.py", "model_bridge.py", "fotmob_collect.py"]) {
+  for (const name of ["leagues_zh2en.json", "clubs_zh2en.json", "team_aliases.json", "club_poisson.py", "model_bridge.py", "results_collect.py", "fotmob_collect.py"]) {
     console.log(`${info[name] ? "✅" : "❌"} scripts/${name}`);
   }
   console.log(
