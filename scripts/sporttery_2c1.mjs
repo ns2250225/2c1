@@ -2,11 +2,13 @@
 // 竞彩足球 2串1 · 正EV + 凯利仓位 工具脚本
 //
 // fetch: 从竞彩网官方 API 抓取指定业务日的可售赛事（固定奖金数据）
-// calc : 按"每场EV>+8%、不同联赛、凯利仓位减半"三条铁律评估候选、生成 2串1 组合
+// calc : 按"每场EV>+8%、不同联赛、凯利仓位减半"三条铁律评估候选、生成 2串1 组合；
+//        默认"每天必出"——严格规则无合格组合时自动放水出单（EV 最高者，可为负EV，
+//        最小仓位、逐条标注放松了哪些规则）；--strict 恢复纯纪律模式（无合格组合→今日弃盘）
 //
 // 用法:
 //   node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE]
-//   node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08]
+//   node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--strict]
 
 import fs from "node:fs";
 
@@ -227,6 +229,8 @@ function runCalc() {
   if (!Number.isFinite(devCapPp) || devCapPp <= 0)
     die("--dev-cap 必须为正数（百分点）");
   const devCap = devCapPp / 100;
+  // 运行模式：默认"每天必出"（无合格组合→放水出单）；--strict 恢复纯纪律（无合格组合→弃盘）
+  const strict = hasFlag("--strict");
 
   const byNum = new Map(data.matches.map((m) => [m.matchNumStr, m]));
   const picks = input.picks ?? [];
@@ -281,6 +285,11 @@ function runCalc() {
     const desc = `${m.matchNumStr} ${m.home} vs ${m.away} ${poolLabel}${pickLabel} @${odds.toFixed(2)}`;
     const reason = String(p.reason).trim();
     const pMin = Math.min(1, (1 + minEv) / odds);
+    // 该方向是否可单关（仅胜平负有官方单关标记，单关兜底用）
+    const singleOk =
+      p.pool === "had"
+        ? { h: m.had.singleH, d: m.had.singleD, a: m.had.singleA }[p.pick] === "1"
+        : false;
     const record = {
       matchNumStr: p.matchNumStr,
       desc,
@@ -297,6 +306,7 @@ function runCalc() {
       ev,
       kelly,
       tierLabel: tier.label,
+      singleOk,
       status: "合格",
     };
     if (Math.abs(dev) > devCap) {
@@ -337,6 +347,9 @@ function runCalc() {
 
   console.log(`银行库 B：${bankroll} 元｜串关腿数：${legs}｜EV 铁线：+${minEv * 100}%`);
   console.log(`赛事业务日：${data.businessDate}｜抓取时间：${data.fetchedAt}`);
+  console.log(
+    `运行模式：${strict ? "严格纪律 --strict（无合格组合→今日弃盘）" : "每天必出（无合格组合→放水出单，最小仓位；--strict 可关闭）"}`
+  );
   console.log();
 
   console.log(
@@ -387,13 +400,116 @@ function runCalc() {
     else underfunded++;
   });
 
+  // ---- 每天必出：严格规则无合格组合时的强制回退（--strict 关闭） ----
+  // 回退池 = 全部数据合法的候选（含被铁律拒收者）；偏离超 ±devCap 的判断截断到上限参与计算，
+  // 防止靠编造超高概率凑单；EV 铁线与凯利表门槛放水忽略；仓位压到最小娱乐仓。
+  let forced = null;
+  let forcedPoolSize = 0;
+  if (!combos.length && !strict) {
+    const pool = records
+      .map((r) => {
+        const clamped = Math.abs(r.dev) > devCap;
+        const devC = clamped ? Math.sign(r.dev) * devCap : r.dev;
+        const pUsedF = r.pMkt + shrink * devC;
+        const evF = pUsedF * r.odds - 1;
+        const kellyF = (r.odds * pUsedF - 1) / (r.odds - 1);
+        const failNotes = [];
+        if (clamped)
+          failNotes.push(
+            `判断偏离 ${(r.dev * 100).toFixed(1)}pp 超 ±${devCapPp}pp 上限，已截断为 ${(devC * 100).toFixed(1)}pp 参与计算`
+          );
+        if (evF <= minEv)
+          failNotes.push(`EV ${pct(evF)} 未过 +${minEv * 100}% 铁线（放水保留）`);
+        if (tierOf(kellyF).pct === 0)
+          failNotes.push(`凯利 ${pct(kellyF)} <5%「不玩」档（放水保留）`);
+        if (!failNotes.length)
+          failNotes.push("通过全部单场铁律（仅因组合条件不满足进入强制单）");
+        return {
+          ...r,
+          devClamped: devC,
+          pUsedF,
+          evF,
+          kellyF,
+          relaxed: clamped || evF <= minEv || tierOf(kellyF).pct === 0,
+          failNotes,
+        };
+      })
+      .sort((a, b) => b.evF - a.evF);
+    forcedPoolSize = pool.length;
+
+    const comboFrom = (idxs, allowSameLeague) => {
+      const legsSel = idxs.map((i) => pool[i]);
+      const ms = new Set(legsSel.map((l) => l.matchNumStr));
+      if (ms.size !== legsSel.length) return null; // 同一场比赛不能串自己（不放松）
+      const leagues = new Set(legsSel.map((l) => l.league));
+      if (!allowSameLeague && leagues.size !== legsSel.length) return null;
+      const O = legsSel.reduce((a, l) => a * l.odds, 1);
+      const P = legsSel.reduce((a, l) => a * l.pUsedF, 1);
+      return {
+        legsSel,
+        O,
+        P,
+        ev: P * O - 1,
+        kelly: (O * P - 1) / (O - 1),
+        sameLeague: leagues.size !== legsSel.length,
+      };
+    };
+    const bestParlay = (allowSameLeague) => {
+      let best = null;
+      const rec = (start, acc) => {
+        if (acc.length === legs) {
+          const c = comboFrom(acc, allowSameLeague);
+          if (c && (!best || c.ev > best.ev)) best = c;
+          return;
+        }
+        for (let i = start; i < pool.length; i++) rec(i + 1, [...acc, i]);
+      };
+      rec(0, []);
+      return best;
+    };
+    // 兜底顺序：a 跨联赛 2串1 → b 同联赛 2串1（违反铁律一，最后手段）→ c 单关
+    const parlay = bestParlay(false) ?? bestParlay(true);
+    if (parlay) {
+      const pctValue = 0.25; // 强制单固定最小仓位（娱乐档减半），不走凯利表（负凯利会被归「不玩」）
+      forced = {
+        type: "parlay",
+        ...parlay,
+        pctValue,
+        stake: Math.max(2, roundDownEven((pctValue / 100) * bankroll)),
+      };
+    } else {
+      const singleCand = pool.find((r) => r.singleOk); // pool 已按 EV 降序，取 EV 最高的可单关候选
+      if (singleCand) {
+        const pctValue = 0.5;
+        forced = {
+          type: "single",
+          legsSel: [singleCand],
+          O: singleCand.odds,
+          P: singleCand.pUsedF,
+          ev: singleCand.evF,
+          kelly: singleCand.kellyF,
+          sameLeague: false,
+          pctValue,
+          stake: Math.max(2, roundDownEven((pctValue / 100) * bankroll)),
+        };
+      }
+    }
+  }
+
   console.log(
     `== 2串1 组合（按采信p计算；已自动执行：EV>+${minEv * 100}%、跨联赛、凯利减半、2元取整） ==`
   );
-  if (!combos.length) {
+  if (!combos.length && forced) {
+    console.log("严格规则下无合格组合（候选不足、同联赛、仓位不足 2 元，或判断的边际经收缩后站不住）。");
+    console.log();
+  } else if (!combos.length) {
     console.log(
       "无合格组合。候选不足、同联赛、仓位不足 2 元，或判断的边际经收缩后站不住，都会导致空结果——弃盘本身就是纪律。"
     );
+    if (!strict)
+      console.log(
+        "每天必出模式已尝试放水回退仍无法出单（候选不足、全部集中在同一场、均不可单关，或数据非法）——今日确实无单可出，如实弃盘。"
+      );
     if (shrink < 1)
       console.log(
         `提示：当前 λ=${shrink}。可用 --shrink 1 对比未收缩视角；是否调整 λ 应由 calibrate 的校准数据决定，不要为了出单而放松参数。`
@@ -415,6 +531,30 @@ function runCalc() {
     if (dropped)
       console.log(`（另有 ${dropped} 个组合因金额不足 2 元被剔除；银行库 0.5% 不足 2 元说明 B 偏小，建议 ≥400 元）`);
   }
+  if (forced) {
+    const legsText = forced.legsSel
+      .map((l) => l.desc)
+      .join(forced.type === "parlay" ? " 串 " : " + ");
+    const ret = Math.round(forced.stake * forced.O * 100) / 100;
+    console.log(
+      `== ⚠ 今日强制出单（每天必出模式：严格规则下无合格组合，已放水；回退池 ${forcedPoolSize} 条候选） ==`
+    );
+    console.log(`⚠ ${legsText}`);
+    console.log(
+      `     综合奖金=${forced.O.toFixed(2)} ${forced.type === "parlay" ? "串关命中率" : "命中率"}=${pct(forced.P, 1)} ${forced.type === "parlay" ? "串关EV" : "单关EV"}=${pct(forced.ev)} 凯利=${pct(forced.kelly)}` +
+        ` → 强制最小仓位 ${forced.pctValue}% = ${forced.stake} 元｜理论返还 ${ret} 元｜最坏亏损 ${forced.stake} 元`
+    );
+    console.log(`   放水说明：`);
+    if (forced.type === "single")
+      console.log(
+        `     - 2串1 原料不足（可用候选少于 ${legs} 场或无法跨场组合），单关兜底（仅官方开放单关的方向）`
+      );
+    if (forced.sameLeague)
+      console.log(`     - 组合来自同一联赛（违反铁律一，最后手段）`);
+    for (const l of forced.legsSel)
+      l.failNotes.forEach((n) => console.log(`     - ${l.desc}：${n}`));
+    console.log();
+  }
   if (sameLeagueSkipped.length) {
     console.log(`\n同联赛组合已被铁律一剔除 ${sameLeagueSkipped.length} 个：`);
     sameLeagueSkipped.slice(0, 5).forEach((s) => console.log(`   - ${s}`));
@@ -428,20 +568,52 @@ function runCalc() {
         {
           fetchedAt: nowBeijing(),
           businessDate: data.businessDate,
+          mode: forced ? "forced" : "normal",
+          strict,
           shrink,
           devCapPp,
           minEv,
           candidates: records,
-          combos: combos.map((c) => ({
-            legs: c.legsSel.map((l) => l.match.matchNumStr),
-            desc: c.legsSel.map((l) => l.desc).join(" 串 "),
-            oddsCombined: c.O,
-            probCombined: c.P,
-            ev: c.ev,
-            kelly: c.kelly,
-            stakePct: c.pctValue,
-            stake: c.stake,
-          })),
+          combos: [
+            ...combos.map((c) => ({
+              legs: c.legsSel.map((l) => l.match.matchNumStr),
+              desc: c.legsSel.map((l) => l.desc).join(" 串 "),
+              oddsCombined: c.O,
+              probCombined: c.P,
+              ev: c.ev,
+              kelly: c.kelly,
+              stakePct: c.pctValue,
+              stake: c.stake,
+              forced: false,
+            })),
+            ...(forced
+              ? [
+                  {
+                    legs: forced.legsSel.map((l) => l.matchNumStr),
+                    desc: forced.legsSel
+                      .map((l) => l.desc)
+                      .join(forced.type === "parlay" ? " 串 " : " + "),
+                    oddsCombined: forced.O,
+                    probCombined: forced.P,
+                    ev: forced.ev,
+                    kelly: forced.kelly,
+                    stakePct: forced.pctValue,
+                    stake: forced.stake,
+                    type: forced.type,
+                    forced: true,
+                    relaxNotes: [
+                      ...(forced.sameLeague
+                        ? ["组合来自同一联赛（违反铁律一，最后手段）"]
+                        : []),
+                      ...(forced.type === "single" ? ["2串1 原料不足，单关兜底"] : []),
+                      ...forced.legsSel.flatMap((l) =>
+                        l.failNotes.map((n) => `${l.desc}：${n}`)
+                      ),
+                    ],
+                  },
+                ]
+              : []),
+          ],
         },
         null,
         2
@@ -455,6 +627,25 @@ function runCalc() {
   console.log(
     "\n提示：只执行 ⭐ 推荐组合或你自己复核过的组合；金额必须为 2 元整数倍；本结果不构成投注建议。"
   );
+  if (forced) {
+    const anyRelaxed = forced.legsSel.some((l) => l.relaxed);
+    const anyNegative = forced.ev <= 0 || forced.legsSel.some((l) => l.evF <= 0);
+    const tail = "想要严格纪律请加 --strict。";
+    if (anyNegative)
+      console.log(
+        "⚠ 放水提示：本单 EV 为负（长期期望为亏），仅为满足每日出单的娱乐仓，不建议加注；" +
+          tail
+      );
+    else if (anyRelaxed || forced.sameLeague)
+      console.log(
+        "⚠ 放水提示：本单未通过全部铁律（见放水说明），期望弱于标准 ⭐ 串关，仅为满足每日出单的最小仓位娱乐仓，不建议加注；" +
+          tail
+      );
+    else
+      console.log(
+        "⚠ 兜底提示：本单为结构性兜底（单关或同联赛组合），并非标准跨联赛正EV串关；" + tail
+      );
+  }
 }
 
 // ---------------- calibrate ----------------
@@ -502,7 +693,7 @@ function runCalibrate() {
         const adj = hg + Number(c.goalLine ?? 0);
         actual = adj > ag ? "h" : adj === ag ? "d" : "a";
       }
-      samples.push({ ...c, actual, hit: actual === c.pick ? 1 : 0 });
+      samples.push({ ...c, mode: doc.mode ?? "normal", actual, hit: actual === c.pick ? 1 : 0 });
     }
   }
   if (!samples.length) {
@@ -565,6 +756,10 @@ function runCalibrate() {
   console.log(
     `\n等注单关 ROI 假设（每条候选 1 单位，非实际串关）：全部候选=${roi(samples)}｜铁律合格=${roi(samples.filter((s) => s.status === "合格"))}`
   );
+  if (samples.some((s) => s.mode === "forced"))
+    console.log(
+      `按运行模式分组：normal（严格日）=${roi(samples.filter((s) => s.mode === "normal"))}｜forced（放水日，检验强制单是否在亏钱）=${roi(samples.filter((s) => s.mode === "forced"))}`
+    );
   console.log(
     "\n说明：样本量小时统计意义有限，累计 100+ 条再下结论；把结论写进「历史教训」，用于调整 --shrink 与 --dev-cap。"
   );
@@ -583,7 +778,8 @@ if (cmd === "fetch") {
   console.log(
     "用法:\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE]\n" +
-      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.5] [--dev-cap 15] [--no-save]\n" +
+      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.5] [--dev-cap 15] [--strict] [--no-save]\n" +
+      "    （默认每天必出：无合格组合时放水出单；--strict 恢复纯纪律模式）\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE"
   );
   process.exit(cmd ? 1 : 0);
