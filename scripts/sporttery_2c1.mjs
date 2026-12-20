@@ -2,13 +2,16 @@
 // 竞彩足球 2串1 · 正EV + 凯利仓位 工具脚本
 //
 // fetch: 从竞彩网官方 API 抓取指定业务日的可售赛事（固定奖金数据）
-// calc : 按"每场EV>+8%、不同联赛、凯利仓位减半"三条铁律评估候选、生成 2串1 组合；
-//        默认"每天必出"——严格规则无合格组合时自动放水出单（EV 最高者，可为负EV，
+// calc : 按"每场EV>+5%、不同联赛、凯利仓位减半"三条铁律评估候选、生成 2串1 组合；
+//        合格组合默认按串关命中率优先排序（--sort ev 恢复按 EV 排序），护栏防高赔率长射：
+//        单腿赔率 ≤ --max-leg-odds（默认 3.0）、组合命中率 ≥ --min-combined-prob（默认 2串1 20%、3串1 10%）
+//        默认"每天必出"——严格规则无合格组合时自动放水出单（命中率最高者，可为负EV，
 //        最小仓位、逐条标注放松了哪些规则）；--strict 恢复纯纪律模式（无合格组合→今日弃盘）
 //
 // 用法:
 //   node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE]
-//   node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--strict]
+//   node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.05]
+//        [--sort hit|ev] [--max-leg-odds 3] [--min-combined-prob 0.2] [--strict]
 
 import fs from "node:fs";
 
@@ -220,7 +223,7 @@ function runCalc() {
   if (!Number.isFinite(bankroll) || bankroll <= 0) die("银行库 B 必须为正数");
   const legs = Number(arg("--legs", input.legs ?? 2));
   if (![2, 3].includes(legs)) die("--legs 只支持 2 或 3");
-  const minEv = Number(arg("--min-ev", 0.08));
+  const minEv = Number(arg("--min-ev", 0.05));
   // 收缩与硬上限：判断 p 只采信 λ 倍偏离，EV/凯利/仓位一律用采信概率计算
   const shrink = Number(arg("--shrink", input.shrink ?? 0.5));
   if (!Number.isFinite(shrink) || shrink < 0 || shrink > 1)
@@ -231,6 +234,25 @@ function runCalc() {
   const devCap = devCapPp / 100;
   // 运行模式：默认"每天必出"（无合格组合→放水出单）；--strict 恢复纯纪律（无合格组合→弃盘）
   const strict = hasFlag("--strict");
+  // 组合选择：默认按串关命中率降序（并列比 EV）——正 EV 集合里选最可能命中的；--sort ev 恢复旧行为
+  const sortMode = arg("--sort", input.sort ?? "hit");
+  if (!["hit", "ev"].includes(sortMode))
+    die("--sort 只支持 hit（命中率优先，默认）或 ev（EV 优先，旧行为）");
+  // 护栏防长射：单腿赔率上限、组合命中率下限（超限的合格组合不进推荐，全部被滤光时兜底输出命中率最高者）
+  const maxLegOdds = Number(arg("--max-leg-odds", input.maxLegOdds ?? 3.0));
+  if (!Number.isFinite(maxLegOdds) || maxLegOdds <= 1)
+    die("--max-leg-odds 必须大于 1（单腿赔率上限）");
+  const minProb = Number(
+    arg("--min-combined-prob", input.minCombinedProb ?? (legs === 3 ? 0.1 : 0.2))
+  );
+  if (!Number.isFinite(minProb) || minProb <= 0 || minProb >= 1)
+    die("--min-combined-prob 必须在 0~1 之间（组合命中率下限）");
+  // 显式传入护栏参数 = 硬性要求（全部被滤光时不兜底）；默认护栏才是建议性的（可兜底 rescue）
+  const guardrailsCustomized =
+    process.argv.includes("--max-leg-odds") ||
+    process.argv.includes("--min-combined-prob") ||
+    input.maxLegOdds !== undefined ||
+    input.minCombinedProb !== undefined;
 
   const byNum = new Map(data.matches.map((m) => [m.matchNumStr, m]));
   const picks = input.picks ?? [];
@@ -350,6 +372,9 @@ function runCalc() {
   console.log(
     `运行模式：${strict ? "严格纪律 --strict（无合格组合→今日弃盘）" : "每天必出（无合格组合→放水出单，最小仓位；--strict 可关闭）"}`
   );
+  console.log(
+    `组合选择：${sortMode === "ev" ? "按串关 EV 排序（--sort ev）" : "按串关命中率优先（--sort hit）"}｜护栏：单腿赔率≤${maxLegOdds}、组合命中率≥${pct(minProb, 0)}`
+  );
   console.log();
 
   console.log(
@@ -375,6 +400,9 @@ function runCalc() {
   const combos = [];
   const sameLeagueSkipped = [];
   let underfunded = 0;
+  let overOddsCombos = 0; // 单腿赔率超护栏被剔除的合格组合数
+  let underProbCombos = 0; // 组合命中率低于护栏被剔除的合格组合数
+  let guardBest = null; // 护栏全滤光时的兜底：命中率最高的超护栏合格组合
   const k = evaluated.length;
   const pickIdx = (n, size, start, acc, push) => {
     if (acc.length === size) return push(acc);
@@ -396,9 +424,25 @@ function runCalc() {
     const tier = tierOf(kelly);
     let pctValue = Math.min(tier.pct / 2, PCT_CAP_PARLAY); // 铁律三：凯利仓位减半
     const stake = stakeOf(pctValue, bankroll);
-    if (stake >= 2) combos.push({ legsSel, O, P, ev, kelly, tier, pctValue, stake });
-    else underfunded++;
+    if (stake >= 2) {
+      const combo = { legsSel, O, P, ev, kelly, tier, pctValue, stake };
+      const overOdds = legsSel.some((l) => l.odds > maxLegOdds);
+      if (overOdds) overOddsCombos++;
+      else if (P < minProb) underProbCombos++;
+      else combos.push(combo);
+      // 超护栏合格组合仍留档：全部被滤光时兜底输出命中率最高者（优于放水单）
+      if ((overOdds || P < minProb) && (!guardBest || P > guardBest.P)) guardBest = combo;
+    } else underfunded++;
   });
+
+  // 护栏兜底：默认护栏下合格组合全部超护栏时，输出其中命中率最高者并如实标注
+  // （它仍是铁律合格的正EV组合，按纪律优于放水单，因此不触发强制单；
+  //   显式调过护栏参数则视为硬性要求，不兜底）
+  let rescued = false;
+  if (!combos.length && guardBest && !guardrailsCustomized) {
+    combos.push({ ...guardBest, rescued: true });
+    rescued = true;
+  }
 
   // ---- 每天必出：严格规则无合格组合时的强制回退（--strict 关闭） ----
   // 回退池 = 全部数据合法的候选（含被铁律拒收者）；偏离超 ±devCap 的判断截断到上限参与计算，
@@ -454,12 +498,14 @@ function runCalc() {
         sameLeague: leagues.size !== legsSel.length,
       };
     };
+    // 放水单是娱乐仓：按命中率最高选取（并列比 EV），不再按 EV 排序——
+    // EV"最高"的放水单往往只是赔率最高的长射，命中率最差
     const bestParlay = (allowSameLeague) => {
       let best = null;
       const rec = (start, acc) => {
         if (acc.length === legs) {
           const c = comboFrom(acc, allowSameLeague);
-          if (c && (!best || c.ev > best.ev)) best = c;
+          if (c && (!best || c.P > best.P || (c.P === best.P && c.ev > best.ev))) best = c;
           return;
         }
         for (let i = start; i < pool.length; i++) rec(i + 1, [...acc, i]);
@@ -478,7 +524,9 @@ function runCalc() {
         stake: Math.max(2, roundDownEven((pctValue / 100) * bankroll)),
       };
     } else {
-      const singleCand = pool.find((r) => r.singleOk); // pool 已按 EV 降序，取 EV 最高的可单关候选
+      const singleCand = pool
+        .filter((r) => r.singleOk)
+        .sort((a, b) => b.pUsedF - a.pUsedF || b.evF - a.evF)[0]; // 命中率最高的可单关候选（娱乐仓求稳）
       if (singleCand) {
         const pctValue = 0.5;
         forced = {
@@ -497,14 +545,14 @@ function runCalc() {
   }
 
   console.log(
-    `== 2串1 组合（按采信p计算；已自动执行：EV>+${minEv * 100}%、跨联赛、凯利减半、2元取整） ==`
+    `== 2串1 组合（按采信p计算；已自动执行：EV>+${minEv * 100}%、跨联赛、命中率≥${pct(minProb, 0)}、单腿≤${maxLegOdds}、凯利减半、2元取整） ==`
   );
   if (!combos.length && forced) {
-    console.log("严格规则下无合格组合（候选不足、同联赛、仓位不足 2 元，或判断的边际经收缩后站不住）。");
+    console.log("严格规则下无合格组合（候选不足、同联赛、仓位不足 2 元、护栏过滤，或判断的边际经收缩后站不住）。");
     console.log();
   } else if (!combos.length) {
     console.log(
-      "无合格组合。候选不足、同联赛、仓位不足 2 元，或判断的边际经收缩后站不住，都会导致空结果——弃盘本身就是纪律。"
+      "无合格组合。候选不足、同联赛、仓位不足 2 元、护栏过滤（可调 --max-leg-odds/--min-combined-prob），或判断的边际经收缩后站不住，都会导致空结果——弃盘本身就是纪律。"
     );
     if (!strict)
       console.log(
@@ -515,7 +563,12 @@ function runCalc() {
         `提示：当前 λ=${shrink}。可用 --shrink 1 对比未收缩视角；是否调整 λ 应由 calibrate 的校准数据决定，不要为了出单而放松参数。`
       );
   } else {
-    combos.sort((a, b) => b.ev - a.ev);
+    if (rescued)
+      console.log(
+        "⚠ 护栏兜底：合格组合全部超出护栏（单腿赔率或组合命中率超限），以下为其中命中率最高者——它仍是铁律合格的正EV组合，优于放水单，但建议按娱乐仓对待。\n"
+      );
+    if (sortMode === "ev") combos.sort((a, b) => b.ev - a.ev);
+    else combos.sort((a, b) => b.P - a.P || b.ev - a.ev);
     combos.forEach((c, i) => {
       const legsText = c.legsSel.map((l) => l.desc).join(" 串 ");
       const ret = Math.round(c.stake * c.O * 100) / 100;
@@ -530,6 +583,10 @@ function runCalc() {
     const dropped = underfunded;
     if (dropped)
       console.log(`（另有 ${dropped} 个组合因金额不足 2 元被剔除；银行库 0.5% 不足 2 元说明 B 偏小，建议 ≥400 元）`);
+    if (overOddsCombos || underProbCombos)
+      console.log(
+        `（护栏剔除合格组合 ${overOddsCombos + underProbCombos} 个：单腿赔率超 ${maxLegOdds} 的 ${overOddsCombos} 个、命中率低于 ${pct(minProb, 0)} 的 ${underProbCombos} 个）`
+      );
   }
   if (forced) {
     const legsText = forced.legsSel
@@ -544,6 +601,7 @@ function runCalc() {
       `     综合奖金=${forced.O.toFixed(2)} ${forced.type === "parlay" ? "串关命中率" : "命中率"}=${pct(forced.P, 1)} ${forced.type === "parlay" ? "串关EV" : "单关EV"}=${pct(forced.ev)} 凯利=${pct(forced.kelly)}` +
         ` → 强制最小仓位 ${forced.pctValue}% = ${forced.stake} 元｜理论返还 ${ret} 元｜最坏亏损 ${forced.stake} 元`
     );
+    console.log(`   选取规则：回退池按命中率最高选取（娱乐仓求稳，并列比 EV），不再按 EV 排序`);
     console.log(`   放水说明：`);
     if (forced.type === "single")
       console.log(
@@ -573,6 +631,9 @@ function runCalc() {
           shrink,
           devCapPp,
           minEv,
+          sort: sortMode,
+          maxLegOdds,
+          minCombinedProb: minProb,
           candidates: records,
           combos: [
             ...combos.map((c) => ({
@@ -584,6 +645,7 @@ function runCalc() {
               kelly: c.kelly,
               stakePct: c.pctValue,
               stake: c.stake,
+              guardrailRescued: !!c.rescued,
               forced: false,
             })),
             ...(forced
@@ -753,6 +815,18 @@ function runCalibrate() {
     );
   }
 
+  console.log("\n按赔率分桶（检验高赔率长射是否在亏钱）：");
+  const oddsEdges = [1, 1.5, 2, 2.5, 3, 4, Infinity];
+  for (let i = 0; i < oddsEdges.length - 1; i++) {
+    const g = samples.filter((s) => s.odds >= oddsEdges[i] && s.odds < oddsEdges[i + 1]);
+    if (!g.length) continue;
+    const hit = g.reduce((a, s) => a + s.hit, 0) / g.length;
+    const label = `${oddsEdges[i]}–${oddsEdges[i + 1] === Infinity ? "+" : oddsEdges[i + 1]}`;
+    console.log(
+      `  ${label.padEnd(8)} n=${String(g.length).padEnd(3)} 命中=${pct(hit, 1).padEnd(7)} 等注ROI=${roi(g)}`
+    );
+  }
+
   console.log(
     `\n等注单关 ROI 假设（每条候选 1 单位，非实际串关）：全部候选=${roi(samples)}｜铁律合格=${roi(samples.filter((s) => s.status === "合格"))}`
   );
@@ -778,8 +852,9 @@ if (cmd === "fetch") {
   console.log(
     "用法:\n" +
       "  node sporttery_2c1.mjs fetch [--date YYYY-MM-DD] [--out FILE]\n" +
-      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.5] [--dev-cap 15] [--strict] [--no-save]\n" +
-      "    （默认每天必出：无合格组合时放水出单；--strict 恢复纯纪律模式）\n" +
+      "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.05]\n" +
+      "        [--sort hit|ev] [--max-leg-odds 3] [--min-combined-prob 0.2] [--shrink 0.5] [--dev-cap 15] [--strict] [--no-save]\n" +
+      "    （合格组合默认按命中率优先排序，护栏：单腿≤3.0、组合命中率≥20%；每天必出：无合格组合时放水出单；--strict 恢复纯纪律模式）\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE"
   );
   process.exit(cmd ? 1 : 0);
