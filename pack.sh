@@ -143,6 +143,7 @@ grep -Fq 'model_bridge.py' "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mj
 [ ! -d "$STAGE/verified/$SKILL_NAME/scripts/model" ] || fail '归档不应包含 scripts/model 子目录（两级目录约束）'
 for doc in SKILL.md README.md; do
   grep -Fq 'daily-required' "$STAGE/verified/$SKILL_NAME/$doc" || fail "$doc 缺少每日模式说明"
+  grep -Fq '结论纪律' "$STAGE/verified/$SKILL_NAME/$doc" || fail "$doc 缺少报告结论纪律说明（v1.24.0）"
 done
 mv -f "$ARCHIVE" "$ZIP_FILE"
 echo "已生成并校验: $ZIP_FILE"

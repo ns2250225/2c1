@@ -16,3 +16,6 @@ sporttery-model-*.json
 sporttery-predictions-*.json
 sporttery-results.json
 sporttery-lessons-read.json
+
+# macOS 桌面元数据
+.DS_Store
