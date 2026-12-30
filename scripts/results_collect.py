@@ -53,8 +53,8 @@ SWITCH_MONTH = 6      # ≥6月按新赛季推算起始年（6-7月源未就绪�
 CHANNEL_ORDER = ("fd", "fxdl", "fotmob")
 # 全局软截止（秒，v1.26.0）：过点后未完成的联赛按既有"采集失败→快照回退"路径显式标注返回，
 # 保证 model 总能在 Node spawnSync 300s 硬杀线内产出完整报告（此前最坏 8-18 分钟会被整体杀死）。
-# 取值依据：在途超时链上限 = 单联赛一个通道的 2 次尝试 ×（30s 超时 + 2s 间隔，curl 子进程
-# 硬上限 45s）≈ 92s，200 + 92 = 292s < 300s，软截止后最多再跑一条在途链也来得及返回。
+# 取值依据：v1.27.0 起 _fetch_bytes 为 deadline 感知重试（3 次线性退避，剩余时间不足一次完整
+# 尝试即停），最坏在途 = 软截止 200s + 最后一次完整尝试 45s = 245s < 300s。
 DEADLINE_S = 200
 
 try:
@@ -202,28 +202,28 @@ def _fxdl_parse(raw):
     return finished
 
 
-def _fd_fetch(cfg, log):
+def _fd_fetch(cfg, log, deadline=None):
     code, kind = cfg["code"], cfg.get("kind") or "main"
     if kind == "extra":
         url = f"https://football-data.co.uk/new/{code}.csv"
-        raw = fm._fetch_bytes(url, log)
+        raw = fm._fetch_bytes(url, log, deadline)
         finished = _fd_parse(raw, year_filter=_season_start_year())
     else:
         url = f"https://football-data.co.uk/mmz4281/{_mm_season_code(_season_start_year())}/{code}.csv"
-        raw = fm._fetch_bytes(url, log)
+        raw = fm._fetch_bytes(url, log, deadline)
         finished = _fd_parse(raw)
     return finished, url
 
 
-def _fxdl_fetch(cfg, log):
+def _fxdl_fetch(cfg, log, deadline=None):
     url = f"https://fixturedownload.com/feed/json/{cfg['slug']}-{_season_start_year()}"
-    raw = fm._fetch_bytes(url, log)
+    raw = fm._fetch_bytes(url, log, deadline)
     return _fxdl_parse(raw), url
 
 
-def _fotmob_fetch(cfg, key, log):
+def _fotmob_fetch(cfg, key, log, deadline=None):
     sub = {"key": key, "id": cfg["id"], "slug": cfg.get("slug") or ""}
-    _, val = fm.one(sub, log)  # v1.26.0：直接调单联赛函数，不再经 fm.collect 为单条任务新建线程池
+    _, val = fm.one(sub, log, deadline)  # v1.26.0：直接调单联赛函数，不再经 fm.collect 为单条任务新建线程池
     if val.get("error"):
         raise RuntimeError(val["error"])
     return val
@@ -247,7 +247,7 @@ def _one(item, aliases, log, deadline=None):
         try:
             if chan == "fd":
                 table = (aliases.get("fd") or {}).get(cfg["code"]) or {}
-                finished, url = _fd_fetch(cfg, log)
+                finished, url = _fd_fetch(cfg, log, deadline)
                 for g in finished:
                     g["h"], g["a"] = _map_name(g["h"], table), _map_name(g["a"], table)
                 teams, avg, nfin = _aggregate(finished)
@@ -255,14 +255,14 @@ def _one(item, aliases, log, deadline=None):
                        "teams": teams, "leagueAvg": avg, "matchesUsed": nfin}
             elif chan == "fxdl":
                 table = (aliases.get("fxdl") or {}).get(cfg["slug"]) or {}
-                finished, url = _fxdl_fetch(cfg, log)
+                finished, url = _fxdl_fetch(cfg, log, deadline)
                 for g in finished:
                     g["h"], g["a"] = _map_name(g["h"], table), _map_name(g["a"], table)
                 teams, avg, nfin = _aggregate(finished)
                 val = {"fetchedAt": fm.now_bj(), "channel": "fxdl", "id": cfg["slug"], "url": url,
                        "teams": teams, "leagueAvg": avg, "matchesUsed": nfin}
             else:
-                val = _fotmob_fetch(cfg, key, log)
+                val = _fotmob_fetch(cfg, key, log, deadline)
                 val.setdefault("channel", "fotmob")
             log(f"  ✅ {key}（{chan}）：{val.get('matchesUsed', '?')} 场完赛 / {len(val.get('teams') or {})} 队，"
                 f"{time.time() - t0:.1f}s")

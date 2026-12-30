@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""俱乐部泊松锚：联赛攻防基准 × 状态指数 → λ → 泊松网格（1X2 / 净胜球 / 让球线覆盖）。
+"""俱乐部泊松锚：联赛攻防基准 × 状态指数 → λ → （有界 Dixon-Coles ρ 修正的）比分网格（1X2 / 净胜球 / 让球线覆盖）。
 
 λ 公式改编自 MattCheng23/football-analysis（代码 MIT License, Copyright (c) 2026 MattCheng23）
 的 `05_模型代码/预测工具/poisson_predict.py`（V10.36），含署名保留：
@@ -7,6 +7,12 @@
     λ_home = 基准hg × 主场系数 × damp(主队主场进攻指数) × damp(客队客场防守指数) (+伤停修正，本桥接未启用)
     λ_away = 基准ag × damp(客队客场进攻指数) × damp(主队主场防守指数) (+伤停修正，本桥接未启用)
     damp(x) = clamp(1 + 0.6 × (x − 1), 0.5, 1.8)   # 60% 吸收阻尼，防近期爆表；λ 限幅 [0.3, 4.5]
+
+低比分修正（v1.27.0）：独立泊松低估 0-0/1-1 等低比分相关性，按 Dixon-Coles（1997）τ 因子
+对 0-0/1-0/0-1/1-1 四格修正。ρ 估计思路改编自本地参考项目 football-quant-v3 的
+core/dynamic_rho_model.py：基线 −0.08，按市场总球线 / 总 λ / 市场平局公允 / 深热门上下浮动，
+最终 clamp [−0.18, +0.035]（2c1 无阵容/天气上下文，不引入 zero-inflation，τ 下限 0.05）。
+模型锚 ≤4pp 上限与低置信三级规则不变。
 
 数据来源（v1.22.0 起状态数据**每次运行实时采集**，fotmob_collect.py 按上游采集方案
 「方案 A」抓 FotMob 联赛赛果 SSR 页，算每队联赛内近 5 主/客场场均进失——与上游
@@ -106,8 +112,80 @@ def damp(x):
     return max(0.5, min(1.8, v))
 
 
-def score_grid(lam_h, lam_a, max_goals=12):
-    """独立泊松比分网格 → (margin 分布, 比分概率表, 1X2)。"""
+# Dixon-Coles ρ 限幅（与 football-quant-v3 dynamic_rho_model 同界）
+RHO_MIN, RHO_MAX = -0.18, 0.035
+
+
+def estimate_rho(lam_h, lam_a, lp, p_mkt):
+    """有界 Dixon-Coles ρ 估计（思路改编自 football-quant-v3 core/dynamic_rho_model.py）。
+
+    基线 −0.08；浮动项（2c1 可用数据）：市场总球线 lp["ou"]、总 λ、市场平局公允、深热门。
+    返回 (rho, components, notes)；ρ>0 → 0-0/1-1 抑制、1-0/0-1 抬升（低比分保护减弱）。
+    """
+    rho = -0.08
+    components = {"base": rho}
+    notes = []
+
+    def _f(x):
+        try:
+            return float(x) if x is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    ou = _f((lp or {}).get("ou"))
+    if ou is not None:
+        if ou <= 2.35:
+            rho -= 0.030
+            components["market_low_total"] = -0.030
+            notes.append(f"市场总球线 {ou:g} 偏低 → 低比分保护增强")
+        elif ou >= 3.10:
+            rho += 0.020
+            components["market_high_total"] = 0.020
+            notes.append(f"市场总球线 {ou:g} 偏高 → 低比分保护减弱")
+
+    total = lam_h + lam_a
+    if total <= 2.15:
+        rho -= 0.018
+        components["lambda_low_total"] = -0.018
+    elif total >= 3.05:
+        rho += 0.018
+        components["lambda_high_total"] = 0.018
+
+    p_mkt = p_mkt or {}
+    draw = _f(p_mkt.get("d"))
+    if draw is not None and draw <= 0.22:
+        rho += 0.020
+        components["market_low_draw"] = 0.020
+        notes.append(f"市场平局公允 {draw * 100:.1f}% 偏低 → 低比分保护减弱")
+
+    fav = max(_f(p_mkt.get("h")) or 0.0, _f(p_mkt.get("a")) or 0.0)
+    if fav >= 0.70:
+        rho += 0.020
+        components["deep_favorite_market"] = 0.020
+        notes.append(f"市场深热门（公允 {fav * 100:.1f}%）→ 低比分保护减弱")
+
+    rho = round(max(RHO_MIN, min(RHO_MAX, rho)), 4)
+    components["final"] = rho
+    return rho, components, notes
+
+
+def dc_tau(h, a, lam_h, lam_a, rho):
+    """Dixon-Coles（1997）低比分 τ 修正：仅 0-0/1-0/0-1/1-1 四格，τ 下限 0.05 防爆。"""
+    if h == 0 and a == 0:
+        t = 1 - lam_h * lam_a * rho
+    elif h == 1 and a == 1:
+        t = 1 - rho
+    elif h == 0 and a == 1:
+        t = 1 + lam_h * rho
+    elif h == 1 and a == 0:
+        t = 1 + lam_a * rho
+    else:
+        return 1.0
+    return max(0.05, t)
+
+
+def score_grid(lam_h, lam_a, max_goals=12, rho=0.0):
+    """比分网格（可选 Dixon-Coles ρ 低比分修正）→ (margin 分布, 比分概率表, 1X2)。"""
     ph = [math.exp(-lam_h) * lam_h ** k / math.factorial(k) for k in range(max_goals + 1)]
     pa = [math.exp(-lam_a) * lam_a ** k / math.factorial(k) for k in range(max_goals + 1)]
     ph = [x / sum(ph) for x in ph]
@@ -116,7 +194,7 @@ def score_grid(lam_h, lam_a, max_goals=12):
     scores = {}
     for a in range(max_goals + 1):
         for h in range(max_goals + 1):
-            pr = ph[h] * pa[a]
+            pr = ph[h] * pa[a] * (dc_tau(h, a, lam_h, lam_a, rho) if rho else 1.0)
             m = h - a
             if -max_goals <= m <= max_goals:
                 margin[m] += pr
@@ -216,7 +294,11 @@ def build_club_entry(req, meta, base, xg, clubs_map, business_date, out_name, li
     lam_h = max(0.3, min(4.5, lam_h))
     lam_a = max(0.3, min(4.5, lam_a))
 
-    margin, scores, p_model = score_grid(lam_h, lam_a)
+    p_mkt = req.get("pMkt") or None
+    rho, rho_components, rho_notes = estimate_rho(lam_h, lam_a, lp, p_mkt)
+    if rho_notes:
+        notes.extend(rho_notes)
+    margin, scores, p_model = score_grid(lam_h, lam_a, rho=rho)
     refs = margin_refs(margin)
     line = req.get("goalLine")
     try:
@@ -225,7 +307,6 @@ def build_club_entry(req, meta, base, xg, clubs_map, business_date, out_name, li
         line = None
     hgrid = hhad_coverage(margin, line)
 
-    p_mkt = req.get("pMkt") or None
     divergence = None
     if p_mkt:
         div = {k: round((p_model[k] - p_mkt[k]) * 100, 1) for k in ("h", "d", "a") if p_mkt.get(k) is not None}
@@ -243,7 +324,7 @@ def build_club_entry(req, meta, base, xg, clubs_map, business_date, out_name, li
                f"最大分歧 {divergence['maxAbs']:+.1f}pp")
     else:
         ev += "（市场公允缺失）"
-    ev += (f"；λ 主 {lam_h:.2f}-客 {lam_a:.2f}（{status_label}），"
+    ev += (f"；λ 主 {lam_h:.2f}-客 {lam_a:.2f}（{status_label}），DC ρ {rho:+.3f}（低比分修正），"
            f"参考 主赢2+ {pct_s(refs['pHomeWin2Plus'])}%/恰赢1 {pct_s(refs['pHomeWinExactly1'])}%"
            f"/比分TOP3 {'/'.join(top3)}")
     if hgrid:
@@ -263,6 +344,7 @@ def build_club_entry(req, meta, base, xg, clubs_map, business_date, out_name, li
         "divergent": divergent,
         "lambda": {"home": round(lam_h, 3), "away": round(lam_a, 3), "status": status_label,
                    "baseSrc": lp["src"], "drawRef": lp["draw"]},
+        "rho": {"value": round(rho, 4), "clamp": [RHO_MIN, RHO_MAX], "components": rho_components},
         "expGoals": {"home": round(lam_h, 3), "away": round(lam_a, 3)},
         "scoreTop3": top3,
         "marginRefs": {k: round(v, 4) for k, v in refs.items()},

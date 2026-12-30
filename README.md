@@ -1,12 +1,12 @@
 # 竞彩 2串1 · 每日推荐与严格模式（sporttery-2c1）
 
-**当前版本 v1.26.1**：默认开启[每日必出模式](#每日必出模式)，无需额外口令，不默认进入研究模式。日常只展示一组，优先正式正 EV 组合。
+**当前版本 v1.27.0**：默认开启[每日必出模式](#每日必出模式)，无需额外口令，不默认进入研究模式。日常只展示一组，优先正式正 EV 组合。
 
 从 v1.14.0／v1.15.0 更新时，用本版重新运行 `lessons`、`fetch`，并按 `examples/picks.example.json` 重建候选；旧版快照和账本请单独保留，不与本版当日预测快照混用。
 
 方法论来自小红书帖子《足球二串一到底稳不稳？我用三年 58% 的串关胜率，年入 40 万》：胜率不是关键，盈亏比才是；58% 的串关胜率配合正 EV 和凯利仓位可以长期盈利，70% 的胜率乱串也会亏穿。比赛数据来自**竞彩网官方接口**实时固定奖金（借鉴 [coryeleven/sporttery-advisor-skill](https://github.com/coryeleven/sporttery-advisor-skill) 的数据源实践）。
 
-核心设计：**脚本强制执行全部数学与结构性纪律，AI 的主观判断收敛为「偏离值 dev」**——脚本先对当日可售赛事做确定性无损剪枝，AI 按精简两段式模板做证据检索（同联赛动机去重与早停门控：人员筛查 → 命中场次多维深查），综合全部证据提交偏离数值（pp）与方向，脚本守结构上限（±20pp、相对上限、让球盘封顶、长赔防护）并用 λ 收缩防过度自信；同样的证据 → 同样的 dev。**盘池跟着证据的含义走：看好某队赢的结果证据走胜平负盘；"让球方被高估/受让方不败"的结果证据走让球 ±1 盘的不败方向；净胜球边际证据（大胜/穿盘/恰赢一球）走让球盘的净胜球方向。** v1.7.0 起新增**正路通道与逆正路门槛**，v1.9.0 起新增**零损命中率的 Token 优化**（常驻 Prompt 瘦身 −68%、`lessons --compact` −71%、脚本无损剪枝、Query 去重与早停门控；v1.10.0 起检索不再派发 Subagent，v1.26.0 起由主代理按模板单消息并行批量发起——查询条数与判定不变）。v1.12.0 起新增**战术风格克制维度**：正路候选场对称筛查加查 1 条战术 query（早停门控加豁免）、深查的状态+xG 前瞻查询并入战术关键词；战术克制是印证项，不单独计 dev，与赔率偏差、xG 异常三重同现时报告标 ⚠重点关注。v1.13.0 起：早停门控补上**状态/xG 异常触发通道**（此前 xG 异常型机会只能蹭市场异动进深查）、早停盘口门槛与走势判定对齐 1.5pp、calibrate 新增**弃盘侧对照**（`--matches`，早停的假阴性首次可测量）。v1.24.0 起新增**报告结论纪律**：反面证据 / 风险必须综合成一个明确判断（维持推荐，或改向 / veto / 弃盘），报告不许只列风险不下结论、不许模棱两可、不许一边推荐一边否定自己。v1.25.0 起新增**外部规则库蒸馏接入**：`rule.docx` 的 426 条规则经验按本技能证据口径分流为检索视角 / 反面专查 / 方向校验器（不进 evidence、不改封顶），通用部分见 `references/rules-library.md`，11 联赛专属速查见 `references/league-notes.md`。
+核心设计：**脚本强制执行全部数学与结构性纪律，AI 的主观判断收敛为「偏离值 dev」**——脚本先对当日可售赛事做确定性无损剪枝，AI 按精简两段式模板做证据检索（同联赛动机去重与早停门控：人员筛查 → 命中场次多维深查），综合全部证据提交偏离数值（pp）与方向，脚本守结构上限（±20pp、相对上限、让球盘封顶、长赔防护）并用 λ 收缩防过度自信；同样的证据 → 同样的 dev。**盘池跟着证据的含义走：看好某队赢的结果证据走胜平负盘；"让球方被高估/受让方不败"的结果证据走让球 ±1 盘的不败方向；净胜球边际证据（大胜/穿盘/恰赢一球）走让球盘的净胜球方向。** v1.7.0 起新增**正路通道与逆正路门槛**，v1.9.0 起新增**零损命中率的 Token 优化**（常驻 Prompt 瘦身 −68%、`lessons --compact` −71%、脚本无损剪枝、Query 去重与早停门控；v1.10.0 起检索不再派发 Subagent，v1.26.0 起由主代理按模板单消息并行批量发起——查询条数与判定不变）。v1.12.0 起新增**战术风格克制维度**：正路候选场对称筛查加查 1 条战术 query（早停门控加豁免）、深查的状态+xG 前瞻查询并入战术关键词；战术克制是印证项，不单独计 dev，与赔率偏差、xG 异常三重同现时报告标 ⚠重点关注。v1.13.0 起：早停门控补上**状态/xG 异常触发通道**（此前 xG 异常型机会只能蹭市场异动进深查）、早停盘口门槛与走势判定对齐 1.5pp、calibrate 新增**弃盘侧对照**（`--matches`，早停的假阴性首次可测量）。v1.24.0 起新增**报告结论纪律**：反面证据 / 风险必须综合成一个明确判断（维持推荐，或改向 / veto / 弃盘），报告不许只列风险不下结论、不许模棱两可、不许一边推荐一边否定自己。v1.25.0 起新增**外部规则库蒸馏接入**：`rule.docx` 的 426 条规则经验按本技能证据口径分流为检索视角 / 反面专查 / 方向校验器（不进 evidence、不改封顶），通用部分见 `references/rules-library.md`，11 联赛专属速查见 `references/league-notes.md`。v1.27.0 起新增**执行层自动化**（参照 football-quant-v3 技能的采集/门控模式并落地 12-23~12-30 教训）：**临场复核 `review` 子命令**（开球前 1~2 小时重拉官方赛单，目标方向公允较提交下降 ≥1.5pp / 让球线变动 / 未在售 → 作废不补腿，台账记 `preKickoffReviewStatus`）、**模型反方硬否决**（高置信模型锚在候选方向比市场公允低 ≥8pp 直接拒收，不进 B/C 回退）、**B 级双废腿标注**（两腿均被正式线拒收的回退组只能作展示）、**赛果逐场兜底**（聚合接口漏场时按赛单逐场查 `sectionsNo999` 补比分与收盘价）、**有界 Dixon-Coles ρ**（泊松锚低比分修正，限幅 [−0.18, +0.035]）与 **500 彩票网结构线索通道**（检索线索/研究参考，不作 evidence）。
 
 > **关于命中率（v1.5.0 的实测依据）**：用 2026-06~12 竞彩官方收盘固定奖金 + 赛果共 1917 场回测，水位中位数 1.129，**没有任何赔率段等注为正**（<1.3 为 −5%，1.8~4 约 −11%，5~7 为 −24%，≥7 为 −42%）。命中率不能靠调阈值硬拉——能做的是去掉把选择推向低命中方向的结构偏差、堵住"凑线"、接入不会幻觉的客观信号（官方赔率变动历史与赛果），并把命中率真正量出来。判断本身准不准，只有 `calibrate` 的累计数据能回答。
 
@@ -192,7 +192,7 @@ git clone https://github.com/ns2250225/2c1.git ~/.claude/skills/sporttery-2c1
 也可以用本地生成的 ZIP 安装：在仓库根目录运行打包脚本，把生成的 ZIP 解压到上面的 skills 目录即可。
 
 ```bash
-bash pack.sh        # 默认在项目上级目录生成 sporttery-2c1-v1.26.1.zip
+bash pack.sh        # 默认在项目上级目录生成 sporttery-2c1-v1.27.0.zip
 ```
 
 打包需要 Node.js 18+，并支持 `zip`、Python 3 或 PowerShell。`pack.sh` 从 `SKILL.md` 读取技能名和版本号，先检查文档引用、README 版本、脚本语法（入口 mjs、模型桥接 py、映射表 JSON）、教训标签和示例格式，并运行离线回归。归档包含入口脚本、模型锚桥接与映射表（`scripts/`，两级目录约束下全部平铺）、技能文档、示例和教训；不包含测试、旧 ZIP 或本地分析数据；打包时校验包内路径不得超过两级目录（根目录/二级目录/文件），解压后核对内容并试运行入口。ZIP 只在本地生成，由 `.gitignore` 忽略，不提交到仓库。**模型锚零安装**（纯 Python 标准库，任意 Python 3 即可），不装 Python 则技能行为与旧版完全一致。
@@ -231,12 +231,19 @@ node scripts/sporttery_2c1.mjs fetch
 node scripts/sporttery_2c1.mjs calc --data ./sporttery-matches-2026-11-28.json \
     --picks examples/picks.example.json --bankroll 4000
 
-# 3. 赛后抓官方赛果 + 收盘固定奖金（累积写入 sporttery-results.json）
+# 2.5 临场复核（开球前 1~2 小时必做；目标方向公允较提交下降 ≥1.5pp / 让球线变动 / 未在售 → 作废不补腿）
+node scripts/sporttery_2c1.mjs review --date 2026-11-28 --pred ./sporttery-predictions-2026-11-28.json
+
+# 3. 赛后抓官方赛果 + 收盘固定奖金（累积写入 sporttery-results.json；聚合接口漏场时按赛单文件逐场兜底）
 node scripts/sporttery_2c1.mjs results --date 2026-11-28
 
 # 4. 校准（用实际赛果评估判断质量，--pred 可传多日快照）
 node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-28.json \
     --results ./sporttery-results.json
+
+# 可选：500彩票网结构线索（检索线索/研究参考，不作 evidence；伤停线索须区分「确认缺阵」vs「待定/评估」）
+python3 -I scripts/fivehundred_collect.py --data ./sporttery-matches-2026-11-28.json \
+    --out ./sporttery-500-2026-11-28.json
 ```
 
 `examples/picks.example.json` 里的 `example.com` 链接只是格式占位——实际使用时 evidence 的 URL 必须来自真实检索结果：作为 dev 主项的证据须打开核验页面（可访问且内容相符），印证类可凭搜索摘要中的链接直引；严禁编造 URL。
@@ -270,8 +277,10 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 每天：lessons --compact（读有效教训行动清单，写读取回执）→ fetch（无损剪枝+盘口走势）
       → 第一段人员筛查（正路场对称 2 条+战术 1 条） → 早停门控（正路场战术豁免） → 第二段深查（同联赛去重+反面证据+战术关键词）
       → 主代理写定 dev（evidence+reason）→ calc（校验教训回执 → 证据/偏离/长赔校验 + 盘口走势核对 + 收缩 + 铁律
-        → 在合格候选旁重提命中的教训，累积写预测快照）
-赛后：results（官方赛果+收盘固定奖金）→ calibrate（加 --matches 统计弃盘侧）→ 读 lessons 全文并在 lessons/ 新增教训文件 → 调整 λ / dev-cap / min-fair / devig
+        → 模型反方 ≥8pp 硬否决 + B 级双废腿标注 + 距开球 >2h 标待临场复核 → 在合格候选旁重提命中的教训，累积写预测快照）
+临场：开球前 1~2 小时 review（重拉官方赛单逐腿复核：目标方向公允下降 ≥1.5pp / 让球线变动 / 未在售 → 作废不补腿；
+      结果写 sporttery-review-<业务日>.json，台账记 preKickoffReviewStatus——"早盘待复核观察"不等于完成复核）
+赛后：results（官方赛果+收盘固定奖金，聚合接口漏场时逐场兜底）→ calibrate（加 --matches 统计弃盘侧）→ 读 lessons 全文并在 lessons/ 新增教训文件 → 调整 λ / dev-cap / min-fair / devig
 ```
 
 ### 经验教训目录（lessons/）
@@ -332,7 +341,8 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 | `--compact` | - | （lessons）仅输出有效教训的「分析时怎么用」行动清单与失效教训单行摘要（省 Token） |
 | `--receipt` | `./sporttery-lessons-read.json` | （lessons / calc / fetch）教训读取回执路径；`lessons` 与 `calc` 不在同一目录运行时两边传同一路径 |
 | `--lessons-dir` | 技能目录下的 `lessons/` | （calc）校验回执与匹配「教训对照」所用的教训目录（`lessons` 子命令对应 `--dir`） |
-| `--matches` | - | （calibrate，可多次传入）fetch 写出的 `sporttery-matches-<业务日>.json`，启用「弃盘侧对照」：统计早停 / 无信号弃盘场次的实际冷门率与已提交场对照（须同时传入对应业务日的 `--pred` 快照） |
+| `--matches` | - | （calibrate，可多次传入）fetch 写出的 `sporttery-matches-<业务日>.json`，启用「弃盘侧对照」：统计早停 / 无信号弃盘场次的实际冷门率与已提交场对照（须同时传入对应业务日的 `--pred` 快照）；（results，v1.27.0）指定逐场兜底用的赛单文件（缺省找同目录 `sporttery-matches-<业务日>.json`） |
+| `--drop-pp` | 1.5 | （review，v1.27.0）临场复核剔除线（pp）：目标方向公允较提交下降 ≥ 该值 / 让球线变动 / 未在售 → 作废不补腿 |
 
 ## 输出示例
 
@@ -375,6 +385,7 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 - **外部规则库按证据口径蒸馏（v1.25.0）**：`rule.docx` 的 426 条规则经验不直接并入守门逻辑，而是按三类处置写进 `references/rules-library.md`（通用）与 `references/league-notes.md`（11 联赛）——可直接并入检索/校验的（伤停位置权重、人情球场景、间歇期失真、让球方向精度）、已被本技能覆盖的（双面验证、ELO 公平盘、执行锁等）与冲突/不适用必弃的（退盘即转向、必发深度、矩阵对冲）。规则库条目只作检索视角、反面专查与方向归类校验器：不进 evidence、不作 dev 主项、不改任何封顶与铁线；联赛级统计与战术风格同属结构性属性，永不单独作 evidence 主项。
 - **弃盘侧可测量（v1.13.0）**：此前校准只看提交过的候选，早停的假阴性完全不可测。calibrate 加 `--matches` 后统计「待筛查但未提交」场次的实际冷门率，与已提交场做两比例 z 对照——弃盘场冷门率持续显著偏高（≥+2σ）= 早停过激，接近或更低 = 弃盘有效。
 - **状态类机会的触发通道（v1.13.0）**：xG 异常（近 5 场实际进失球累计与 xG 偏差 ≥25% 且持续 ≥3 场；检索无数字按无异常处理）进入早停豁免——此前 xG 异常型机会只能蹭市场 `★异动` 进深查；深查先按第一段信号写定初步方向，反面专查对初步方向，方向被推翻后对新方向补查；早停盘口门槛与走势判定对齐为 1.5pp（`★异动` ≥2pp 仍是重点标记）。
+- **执行层自动化（v1.27.0，参照 football-quant-v3 技能的采集/门控模式 + 落地 12-23~12-30 教训）**：① **临场复核 `review` 子命令**——重拉官方赛单逐腿对比提交时公允概率，目标方向下降 ≥1.5pp / 让球线变动 / 未在售 → 作废不补腿，写 `sporttery-review-<业务日>.json` 并输出台账字段 `preKickoffReviewStatus`；calc 对距开球 >2h 的每日组合（含 A 级）标 `preKickoffReview: pending`，未复核不得执行/不得写入可执行金额（连续 5 次早盘复核落空的教训落地）；② **模型反方硬否决**——高置信模型锚（含状态·实时）在候选方向比市场公允低 ≥8pp 直接拒收（had 用 pModel/pMkt，hhad 用让球覆盖网格 vs 让球池去水公允且要求盘口一致），不降档、不进 B/C 回退，快照记 `modelOppositePp`；③ **B 级双废腿标注**——两腿均被正式单腿线拒收的回退组打 `bothRejected` 并警示「非正式推荐·仅展示」；④ **赛果逐场兜底**——聚合赛果接口漏场时按赛单文件逐场查 `getFixedBonusV1` 的 `sectionsNo999` 补终场比分与收盘价（补全行 `source: "sporttery-per-match"`，取消场不记分）；⑤ **有界 Dixon-Coles ρ**——club_poisson 比分网格按 ρ（基线 −0.08，按市场总球线/总 λ/平局公允/深热门浮动，限幅 [−0.18, +0.035]，思路改编自 football-quant-v3 `dynamic_rho_model.py`）修正低比分四格，≤4pp 上限与低置信规则不变；⑥ **采集硬化**——fotmob/results_collect 重试 2次/2s → 3 次线性退避 0.8s×(n+1) + deadline 感知 + 逐次审计明细；⑦ **500彩票网结构线索通道** `fivehundred_collect.py`（纯标准库）——交易页胜平负/让球/比分/总球/半全场结构与 fixtureId（`data-id` 即竞彩 matchId），深度页尽力而为（EO_Bot 挑战自动求解，腾讯云 EdgeOne 人机验证如实记 `captcha_blocked`），定位**检索线索/研究参考，不作 evidence**。
 - **日期规则**：用户说"今天/明天"指业务日 `businessDate`（业务日 N 买赛事日期 N 或 N+1 的票）。
 
 ## 文件结构
@@ -391,11 +402,12 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 │   ├── rules-library.md          # 外部规则库（通用228条）蒸馏与消解：检索视角/校验器，不作 evidence
 │   └── league-notes.md           # 外部规则库（11 联赛专属198条）蒸馏：联赛级检索视角与反面校验
 ├── scripts/                      # 平铺目录（技能包两级目录约束，不得再建子目录）
-│   ├── sporttery_2c1.mjs         # fetch / model / calc / results / calibrate / lessons 工具（无依赖，Node 18+）
+│   ├── sporttery_2c1.mjs         # fetch / model / calc / results / review / calibrate / lessons 工具（无依赖，Node 18+）
 │   ├── model_bridge.py           # 模型锚桥接调度（实时采集调度 / stdin/stdout JSON / 映射校验 / 报告组装）
-│   ├── club_poisson.py           # 泊松锚核心（λ 公式改编自 football-analysis MIT 代码，含署名）
+│   ├── club_poisson.py           # 泊松锚核心（λ 公式改编自 football-analysis MIT 代码；v1.27.0 起含有界 Dixon-Coles ρ）
 │   ├── results_collect.py        # 实时状态采集·多通道回退链（v1.23.0：fd → fxdl → FotMob，纯标准库）
 │   ├── fotmob_collect.py         # FotMob 方案A 采集（v1.23.0 起为回退链第 3 通道兜底，含上游署名）
+│   ├── fivehundred_collect.py    # 500彩票网补充采集（v1.27.0：交易页玩法结构 + 深度页尽力而为；检索线索，不作 evidence）
 │   ├── team_aliases.json         # fd 简写名 / fxdl 官方全称名 → FotMob 英文名别名表（2026-12-18 全量核对）
 │   ├── clubs_zh2en.json          # 俱乐部中文名 → FotMob 英文名映射（12 联赛 216 队 + 英冠/美职联/芬超 + 别名）
 │   ├── leagues_zh2en.json        # 联赛白名单（club: 攻防基准键 + xG 回退键 + fd/fxdl/fotmob 采集通道）+ _intlNames ⚑标记名单
@@ -420,6 +432,7 @@ node scripts/sporttery_2c1.mjs calibrate --pred ./sporttery-predictions-2026-11-
 
 | 版本 | 日期 | 主要变更 |
 |------|------|----------|
+| v1.27.0 | 2026-12-30 | **抓取与分析升级（参照 football-quant-v3 技能的采集/门控模式 + 落地 12-23~12-30 教训的自动化建议）**：① **赛果逐场兜底**——聚合赛果接口漏场（只返回 1~3 场终场）时，`fetchResults` 自动按赛单文件 `sporttery-matches-<业务日>.json` 对缺失场次逐场查 `getFixedBonusV1` 顶层 `sectionsNo999` 补终场比分与收盘价（`fetchHistory` 扩展解析 `sectionsNo999`/`isCancel`；补全行 `source: "sporttery-per-match"`，无半场比分；`--matches` 可显式指定赛单；取消场不记分）——12-23/27/29/30 复盘手工执行的口径落地为脚本默认行为；② **临场复核自动化（review 子命令）**——重拉官方实时赛单逐腿对比提交时公允概率，目标方向公允下降 ≥1.5pp（`--drop-pp` 可调）/ 让球线变动 / 未在售 → drop 作废不补腿，结果写 `sporttery-review-<业务日>.json` 并输出台账必填字段 `ledgerFields.preKickoffReviewStatus`（passed/dropped/needs-attention）；calc 侧对含距开球 >2h 腿的每日组合（含 A 级）打 `preKickoffReview: pending` 并强制提示"未复核不得执行/不得写入可执行金额"——12-23/27/28/29/30 连续 5 次早盘复核落空的教训落地；③ **模型反方硬否决**——calc 对高置信模型锚（含状态·实时）在候选方向比市场公允低 ≥8pp 的候选直接拒收（had 用 pModel/pMkt，hhad 用 hhadGrid 覆盖率 vs 让球池去水公允且要求让球线一致），不降档、不进 B/C 回退，快照记录 `modelOppositePp`（12-27/12-30 教训：模型反方是弃盘触发器不是降档脚注）；④ **B 级双废腿标注**——每日回退组两腿均被正式单腿线拒收时打 `bothRejected` 标记并打印「非正式推荐·仅展示」警示（12-29/12-30 教训）；⑤ **club_poisson 有界 Dixon-Coles ρ**——独立泊松低估 0-0/1-1 低比分相关性，新增 `estimate_rho()`（基线 −0.08，按市场总球线/总 λ/市场平局公允/深热门浮动，限幅 [−0.18, +0.035]，思路改编自 football-quant-v3 `dynamic_rho_model.py`）+ `dc_tau()` 修正四格并重归一；entry 新增 `rho` 字段与 evidence 行 ρ 值；≤4pp 上限与低置信规则不变；⑥ **采集链路硬化**——`fotmob_collect._fetch_bytes` 2 次/2s → 3 次线性退避 0.8s×(n+1)，错误信息带逐次明细（分源审计），并支持 deadline 感知（剩余时间不足一次完整尝试即停，保证软截止 200s + 最后一次尝试 45s = 245s < 300s 硬杀线），`results_collect` 全链传递 deadline；⑦ **新增 500彩票网补充采集通道 `fivehundred_collect.py`（纯标准库）**——交易页（trade.500.com 无反爬）解析 `bet-tb-tr` 行（`data-id` 即竞彩 matchId 可直连赛单；胜平负/让球三向 + 隐藏扩展玩法比分/总球/半全场），深度页（odds.500.com）尽力而为：EO_Bot JS 挑战按模板求解后重试，遇腾讯云 EdgeOne 人机验证如实记 `captcha_blocked` 并提示走 WebSearch（解析思路改编自 football-quant-v3 的 500 采集模块；输出定位**检索线索/研究参考，不作 evidence**，伤停线索必须区分「确认缺阵」vs「待定/评估」）；SKILL.md 同步（版本、Step 4 可选辅助、Step 5 两道强制门、新增 Step 6.5 临场复核、红线速查、复盘模式兜底说明）；pack.sh 白名单 + 测试同步。守门阈值与全部铁律不变 |
 | v1.26.1 | 2026-12-30 | **修复模型锚中文简称映射缺失（4/8 场因此退化为低置信）**：竞彩官方接口返回“布伦特/诺丁汉/伊普斯/埃斯托里”等简称，而旧 `clubs_zh2en.json` 只登记全称，`model_bridge.py` 直接精确 `.get` 导致实时状态与 xG 快照同时未命中、退化为纯基准（2026-12-30 实测 周三003/005/008/009）。① `clubs_zh2en.json` 补录上述 4 个官方简称别名；② `model_bridge.py` 新增 `normalize_club_name()` / `resolve_club_name()` / `bind_club_names()`：按精确 → NFKC/空白规整精确 → 长度 ≥2 的唯一前缀解析（如 富勒→富勒姆→Fulham），解析结果同时供实时状态与 xG 快照回退使用；多目标歧义或过短简称绝不猜测，仍显式回退并记录原因；③ 新增回归测试覆盖官方简称、未收录简称唯一前缀、歧义/过短拒绝、xG 快照回退与日志；④ `pack.sh` 的 zip/unzip 回退改用前面已真实执行验证的 `$PY_BIN`，不再误用 Windows Store 的 `python3` 占位符导致打包失败。模型置信规则、≤4pp 上限与全部铁律不变 |
 | v1.26.0 | 2026-12-30 | **提速：检索并行批量 + 模型采集软截止（质量不变）**：针对完整推荐常超 10 分钟的问题（探索实测：脚本本身快——fetch 3–6s、calc 默认 1 个请求、model 理想路径 4–12s；大头是 Step 4 主代理逐条串行发起约 20–35 次 WebSearch，合计 6–12 分钟），把可并行处并行、把无界失败改为有界优雅降级，全部查询模板、判定与阈值不变——① **SKILL.md Step 4 检索单消息并行批量**：第一段开跑前一次写全 query 清单，按 4–5 条一批并行发起；每批返回后立即写逐场笔记表（场次 → 谁/什么事/日期/URL/方向含义）防多条结果归因串场；触发式对称补查并入下一批；早停门控仍在第一段全部结果（含补查）齐后逐场核对，判定时机与标准不变；第二段先为全部深查场写定初步方向再批量并行深查 query，证据推翻方向需补的反面专查进下一批；仍禁派发 Subagent（v1.10.0 禁的是子代理的环境差异与回退分支，不是主代理单消息并行工具调用）；② **results_collect.py 采集链**：联赛级并发 WORKERS 4→8（通道内 fd→fxdl→fotmob 回退链仍串行、优先级不变）；新增 200s 全局软截止（取值依据：最坏在途超时链 = 单通道 2 次尝试 ×（30s 超时 + 2s 间隔，curl 硬上限 45s）≈92s，200+92=292s < Node spawnSync 300s 硬杀线），过点未完成的联赛按既有「采集失败→快照回退」路径显式标注返回——此前通道大面积失效时最坏 8–18 分钟被整体杀死、全部联赛结果丢失，现在 model 总能在 300s 内产出完整报告；`_fotmob_fetch` 直接调 `fotmob_collect.one()`（自 collect 闭包上提为模块级函数），不再为单联赛新建 4 线程池；采集 stderr 新增「成功 X/Y 联赛，总耗时」汇总行；③ **sporttery_2c1.mjs**：fetch 赔率历史批并发 4→6（250ms 批间节流保留，请求数不变），fetch/model 输出尾部各打印一行总耗时；④ **pack.sh**：py 语法检查的 Python 探测改为 python→python3→py 逐个真实执行（Windows Store 的 python 占位符仅凭 `command -v` 会误判可用，与 mjs `findPython()` 同口径），此前该环境会静默跳过 py 语法检查。测试断言的 API 调用次数、全部守门阈值与铁律不变 |
 | v1.25.0 | 2026-12-30 | **接入外部规则库经验（通用 228 条 + 联赛专属 198 条，共 426 条蒸馏）**：将 `rule.docx`（足球预测规则库完整版，总库 v87 + 11 联赛专属）按本技能证据口径蒸馏为两份按需参考——① `references/rules-library.md`：通用规则的蒸馏与消解（盘口走势解读纪律 R96/R103/R112/R150、伤停位置权重 R125/R221/R222、战意/人情球/体能赛程检索清单 R55/R57/R94/R121/R127、让球与净胜球方向精度校验 R45/R169/R232/R248/R226、修正纪律 R53/R200），并明确三类处置——**已覆盖**（双面验证≈结论纪律、ELO 公平盘≈模型锚分歧、优先级仲裁/执行锁/命中率追踪≈既有机制）、**冲突弃用**（R208 退盘即转向、R6 补充盘口压基本面、联赛盘口权重体系、矩阵对冲 R100/R108/R157——均与「盘口/赔率结构不是证据」及单一串关纪律冲突）、**不适用**（必发交易所全系列、友谊赛/世界杯专项、比分/半全场玩法、可泛化项单独保留：气候高原/出线算术/定位球破平衡）；② `references/league-notes.md`：11 联赛专属速查卡（英超/西甲/德甲/意甲/法甲/韩K联/瑞超/芬超/挪超/美职联/巴甲——换帅震荡、圣诞赛程、欧战双线、AFCON 征召、间歇期/冬歇期失真、人工草皮/旅行距离、联赛大小球与平局基线、风格克制矩阵），队级数值标注时效，荷甲/葡超/英冠/日职无条目按通用规则。**定位红线：规则库条目只作检索视角、反面专查与方向校验器，不进 evidence、不作 dev 主项、不改任何封顶与铁线**。SKILL.md 落地点：按需参考文档清单、盘池三分法让球精度校验（预期净胜球 1.0–1.4 死区 / 强防弱攻让平覆盖 / 让(+1)平窄覆盖禁推）、Step 4 检索纪律新增「联赛专属视角」与「走势解读纪律」两条、红线速查新增「规则库视角红线」、复盘模式修正纪律措辞。`pack.sh` REFS 白名单纳入两份新文档；脚本、守门阈值与全部铁律不变 |

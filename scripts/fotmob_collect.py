@@ -38,7 +38,10 @@ SCORE_RE = re.compile(r"^(\d+)\s*-\s*(\d+)$")
 MAX_FORM_N = 5      # 上游同口径：近 5 场
 MIN_SAMPLE = 2      # 样本量下限（低于则该侧视为无状态）
 FETCH_TIMEOUT = 30  # 单次请求秒数
-ATTEMPTS = 2        # 同一 URL 最多尝试次数（间隔 2s）
+ATTEMPTS = 3        # 同一 URL 最多尝试次数（v1.27.0：2→3，对齐 fb 式线性退避 0.8s×(n+1)）
+# 单次尝试最坏耗时（curl 子进程硬上限 FETCH_TIMEOUT+15s）；deadline 感知重试：剩余时间不足以
+# 再完整试一次就提前停，保证「软截止 200s + 最后一次在途尝试」仍在 Node spawnSync 300s 硬杀线内
+ATTEMPT_RESERVE = FETCH_TIMEOUT + 15
 WORKERS = 4         # 并发抓取数（每联赛一页 ~0.7-1.7MB）
 
 try:
@@ -64,29 +67,36 @@ def _curl_available():
 _HAS_CURL = None
 
 
-def _fetch_bytes(url, log):
-    """curl（Googlebot UA + 跟随重定向）优先，失败降级 urllib。返回字节或抛 RuntimeError。"""
+def _fetch_bytes(url, log, deadline=None):
+    """curl（Googlebot UA + 跟随重定向）优先，失败降级 urllib。返回字节或抛 RuntimeError。
+
+    v1.27.0：3 次尝试 + 线性退避 0.8s×(n+1)（对齐 fb 式采集硬化）；deadline 感知——
+    剩余时间不足一次完整尝试（ATTEMPT_RESERVE）就停止重试，错误信息带逐次明细（分源审计）。
+    """
     global _HAS_CURL
     if _HAS_CURL is None:
         _HAS_CURL = _curl_available()
         if not _HAS_CURL:
             log("curl 不可用 → 降级 urllib 直连（可能被 WAF 拦截）")
-    last_err = None
+    errs = []
     for i in range(ATTEMPTS):
         if i:
-            time.sleep(2)
+            if deadline is not None and time.monotonic() + ATTEMPT_RESERVE > deadline:
+                errs.append(f"#{i + 1} 剩余时间不足一次完整尝试，停止重试（deadline 感知）")
+                break
+            time.sleep(0.8 * i)
         if _HAS_CURL:
             exe = "curl.exe" if os.name == "nt" else "curl"
             try:
                 r = subprocess.run(
                     [exe, "-sL", "-m", str(FETCH_TIMEOUT), "-A", GOOGLEBOT_UA, url],
-                    capture_output=True, timeout=FETCH_TIMEOUT + 15,
+                    capture_output=True, timeout=ATTEMPT_RESERVE,
                 )
                 if r.returncode == 0 and r.stdout.strip():
                     return r.stdout
-                last_err = f"curl 退出码 {r.returncode}，输出 {len(r.stdout)} 字节"
+                errs.append(f"#{i + 1} curl 退出码 {r.returncode}，输出 {len(r.stdout)} 字节")
             except Exception as e:
-                last_err = f"{type(e).__name__}: {e}"
+                errs.append(f"#{i + 1} {type(e).__name__}: {e}")
         else:
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": GOOGLEBOT_UA})
@@ -94,10 +104,10 @@ def _fetch_bytes(url, log):
                     data = resp.read()
                 if data.strip():
                     return data
-                last_err = "urllib 空响应"
+                errs.append(f"#{i + 1} urllib 空响应")
             except Exception as e:
-                last_err = f"{type(e).__name__}: {e}"
-    raise RuntimeError(f"抓取失败（{ATTEMPTS} 次）：{last_err}")
+                errs.append(f"#{i + 1} {type(e).__name__}: {e}")
+    raise RuntimeError(f"抓取失败（{len(errs)} 次尝试）：{'；'.join(errs) or '未知错误'}")
 
 
 def _parse_league_page(raw, key, lid, slug):
@@ -173,18 +183,19 @@ def _parse_league_page(raw, key, lid, slug):
     return team_out, league_avg, nfin
 
 
-def one(item, log):
+def one(item, log, deadline=None):
     """单联赛采集：联赛 SSR 赛果页 → 状态口径聚合。返回 (key, leagueData 或 {"error": ...})。
 
     模块级函数（v1.26.0 起自 collect 闭包上提）：供 collect 并发调用，
     也供 results_collect._fotmob_fetch 直接单联赛调用（不再为其新建线程池）。
+    v1.27.0：deadline 可选传入（软截止感知重试）。
     """
     key, lid, slug = item["key"], item["id"], item.get("slug") or ""
     url = f"https://www.fotmob.com/leagues/{lid}/results/{slug}" if slug else \
         f"https://www.fotmob.com/leagues/{lid}/results"
     t0 = time.time()
     try:
-        raw = _fetch_bytes(url, log)
+        raw = _fetch_bytes(url, log, deadline)
         teams, avg, nfin = _parse_league_page(raw, key, lid, slug)
         n_with_form = sum(1 for t in teams.values() if t["home"] and t["away"])
         log(f"  ✅ {key}（id={lid}）：{nfin} 场已完赛 / {len(teams)} 队（{n_with_form} 队双侧状态齐），"

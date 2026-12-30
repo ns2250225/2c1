@@ -280,6 +280,13 @@ test('俱乐部泊松锚（实时采集桥接·离线回放集成）：实时→
   assert.match(club.evidenceText, /model:\/\/sporttery-model-test\.json#测试001/);
   assert.ok(club.hhadGrid && club.hhadGrid.homeCover + club.hhadGrid.push + club.hhadGrid.awayCover > 0.99,
     '让球线覆盖概率应覆盖全部结果');
+  // v1.27.0：有界 Dixon-Coles ρ——输出含 value/clamp/components 且在限幅内，证据行带 ρ 值
+  assert.ok(club.rho && Number.isFinite(club.rho.value), 'rho 字段缺失');
+  assert.ok(club.rho.value >= -0.18 && club.rho.value <= 0.035, 'rho 超出限幅 [−0.18, +0.035]');
+  assert.equal(club.rho.components.base, -0.08);
+  assert.equal(club.rho.components.final, club.rho.value);
+  assert.deepEqual(club.rho.clamp, [-0.18, 0.035]);
+  assert.match(club.evidenceText, /DC ρ [+-]\d+\.\d{3}/);
 
   // ② 西甲：采集失败 → 回退内置xG快照（数据过期 → 低置信，绝不冒充实时）
   const fb = report.matches['测试002'];
@@ -385,6 +392,35 @@ test('队名简称解析（v1.26.1）：官方简称、唯一前缀、歧义拒�
   assert.deepEqual({ live: ss.live, snapshotFallback: ss.snapshotFallback, baselineOnly: ss.baselineOnly },
     { live: 2, snapshotFallback: 1, baselineOnly: 0 });
   assert.match(res.stderr, /队名简称解析：埃斯托 → Estoril（唯一前缀/);
+});
+
+test('Dixon-Coles ρ（v1.27.0）：总球线/总λ/平局公允浮动方向正确，DC 网格低比分上移', (context) => {
+  const py = ['python', 'python3'].find((cmd) => {
+    const p = spawnSync(cmd, ['-c', 'print("ok")'], { encoding: 'utf8', timeout: 15000 });
+    return p.status === 0 && String(p.stdout).includes('ok');
+  });
+  if (!py) return context.skip('未找到 python/python3，跳过 ρ 集成测试');
+  const probeCode = [
+    'import json, sys',
+    `sys.path.insert(0, ${JSON.stringify(modelDir)})`,
+    'import club_poisson as cp',
+    // 低总球线(2.2)+低总λ(2.0) → −0.08−0.030−0.018 = −0.128；高总球线+低平局公允+深热门 → 抬升
+    "low = cp.estimate_rho(1.0, 1.0, {'ou': 2.2}, {'h': 0.4, 'd': 0.3, 'a': 0.3})",
+    "high = cp.estimate_rho(2.3, 2.3, {'ou': 3.3}, {'h': 0.75, 'd': 0.12, 'a': 0.13})",
+    'grid0 = cp.score_grid(1.3, 1.0, rho=0.0)',
+    'gridDC = cp.score_grid(1.3, 1.0, rho=-0.15)',
+    "print(json.dumps({'low': low[0], 'high': high[0],",
+    " 'p00indep': grid0[1]['0-0'], 'p00dc': gridDC[1]['0-0'],",
+    " 'p11indep': grid0[1]['1-1'], 'p11dc': gridDC[1]['1-1'],",
+    " 'drawindep': grid0[2]['d'], 'drawdc': gridDC[2]['d']}))",
+  ].join('\n');
+  const probeRes = spawnSync(py, ['-I', '-c', probeCode], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(probeRes.status, 0, (probeRes.stderr || '') + (probeRes.stdout || ''));
+  const d = JSON.parse(probeRes.stdout);
+  assert.equal(d.low, -0.128, '低总球线 + 低总λ 应叠加到 −0.128');
+  assert.equal(d.high, -0.002, '高总球线 + 低平局公允 + 深热门 应基本抵消基线保护');
+  assert.ok(d.p00dc > d.p00indep && d.p11dc > d.p11indep && d.drawdc > d.drawindep,
+    'ρ<0 应抬升 0-0/1-1 与平局概率');
 });
 
 test('俱乐部泊松锚（真联网集成·可选）：单联赛实时采集 → 含状态·实时 ok', (context) => {

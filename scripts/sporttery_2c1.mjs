@@ -20,7 +20,9 @@
 //       [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save]
 //       [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1]
 //       [--receipt FILE] [--lessons-dir DIR]
-//   node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]
+//   node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE] [--matches FILE]
+//   node sporttery_2c1.mjs review [--date YYYY-MM-DD] [--pred FILE] [--out FILE] [--drop-pp 1.5] [--devig shin|proportional]
+//            （临场复核：开球前 1~2 小时重拉官方赛单，目标方向公允下降 ≥1.5pp / 让球线变动 / 未在售 → 作废不补腿）
 //   node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE [--matches FILE ...]
 //   node sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FILE]
 
@@ -58,6 +60,8 @@ const HTTP_HEADERS = {
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const MODEL_DIR = SCRIPT_DIR; // 模型锚桥接与映射表/快照同在 scripts/（扁平，两级目录约束）
 const MODEL_ANCHOR_CAP_PP = 4; // 模型锚单独支撑的偏离上限（pp），保守红线
+const MODEL_VETO_PP = 8; // 模型反方硬否决阈值：高置信模型在候选方向比市场公允低 ≥8pp → 拒收（教训 12-27/12-30）
+const PRE_KICKOFF_REVIEW_PP = 0.015; // 临场复核剔除线：目标方向公允下降 ≥1.5pp 即作废（教训 12-23/27/28/29/30）
 const MODEL_REF_RE = /model:\/\/[^\s"'<>）】]+/;
 
 function loadModelLeagues() {
@@ -403,7 +407,15 @@ async function fetchHistory(matchId) {
     timeoutMs: 10000,
   });
   const h = v?.oddsHistory ?? {};
-  return { had: parseHistoryList(h.hadList), hhad: parseHistoryList(h.hhadList) };
+  // 逐场兜底（v1.27.0）：聚合赛果接口经常只返回 1~3 场终场（2026-12-23/27/29/30 复盘验证），
+  // getFixedBonusV1 顶层 sectionsNo999 是官方逐场终场比分；isCancel=1 为取消场；该接口无半场字段
+  const full = String(v?.sectionsNo999 ?? "").match(/^(\d+):(\d+)$/);
+  return {
+    had: parseHistoryList(h.hadList),
+    hhad: parseHistoryList(h.hhadList),
+    finalScore: full ? `${full[1]}-${full[2]}` : null,
+    cancelled: Number(v?.isCancel) === 1,
+  };
 }
 
 // 无损数学/结构剪枝：仅判断是否至少存在一个在结构上限内可过 EV 与凯利下限的合法方向。
@@ -1282,12 +1294,22 @@ async function reviewSlate(businessDate, candidates, legs) {
   return { checked, reason };
 }
 
+// 临场复核状态（教训 2026-12-27/12-30）：距开球 >2 小时的组合在执行前必须完成临场复核——
+// 开球前 1~2 小时重跑 review，目标方向公允下降 ≥1.5pp 即作废；未复核不得当作可执行票。
+function preKickoffStatus(legsSel, nowMs = Date.now()) {
+  const kickoff = (leg) =>
+    Date.parse(`${leg.match?.matchDate}T${leg.match?.matchTime || "00:00"}+08:00`);
+  return legsSel.some((leg) => Number.isFinite(kickoff(leg)) && kickoff(leg) - nowMs > 2 * 3600 * 1000)
+    ? "pending"
+    : "due";
+}
+
 function dailyRecord(tier, chosen, stake, reasons) {
   const product = (field) => chosen.reduce((value, leg) => value * leg.rec[field], 1);
   const oddsCombined = product("odds");
   const probability = product("pUsed");
   return {
-    tier, basis: "model-dev", checkedAt: nowBeijing(), probability,
+    tier, basis: "model-dev", checkedAt: nowBeijing(), probability, bothRejected: false,
     probabilityMarket: product("pMkt"), oddsCombined, ev: probability * oddsCombined - 1,
     stake, stakeType: tier === "A" ? "kelly" : "fixed", starred: tier === "A",
     formalRecommendation: tier === "A", reasons,
@@ -1634,6 +1656,47 @@ async function runCalc() {
       pMktProp: poolFair(pool, "proportional")[p.pick],
       pMktShin: poolFair(pool, "shin")[p.pick],
     });
+    // 模型反方硬否决（教训 2026-12-27/12-30）：高置信模型锚（含状态·实时）在候选方向上
+    // 比市场公允低 ≥MODEL_VETO_PP 时，说明该方向只靠公开基本面（伤停/状态/赛程）支撑而
+    // 市场已反向定价——正确动作是弃盘，不是把 dev 压档后留在 B 回退或实际票里。
+    // 模型不能作 evidence，但它的反方足以否决候选；正 CLV 也不能抵消。
+    const modelEntry = modelByNum.get(p.matchNumStr);
+    let modelOppositePp = null;
+    let modelOppositeProb = null;
+    let modelOppositeMkt = null;
+    if (modelEntry && modelEntry.confidence === "ok") {
+      let mProb = null;
+      let kProb = null;
+      if (p.pool === "had") {
+        mProb = num(modelEntry.pModel?.[p.pick]);
+        kProb = num(modelEntry.pMkt?.[p.pick]);
+      } else if (
+        p.pool === "hhad" &&
+        modelEntry.hhadGrid &&
+        num(modelEntry.goalLine) === num(pool.goalLine)
+      ) {
+        mProb = {
+          h: modelEntry.hhadGrid.homeCover,
+          d: modelEntry.hhadGrid.push,
+          a: modelEntry.hhadGrid.awayCover,
+        }[p.pick];
+        kProb = fair[p.pick];
+      }
+      if (Number.isFinite(mProb) && Number.isFinite(kProb)) {
+        modelOppositeProb = mProb;
+        modelOppositeMkt = kProb;
+        modelOppositePp = Number(((mProb - kProb) * 100).toFixed(1));
+      }
+    }
+    rec.modelOppositePp = modelOppositePp;
+    if (modelOppositePp != null && modelOppositePp <= -MODEL_VETO_PP) {
+      reject(
+        `模型反方否决：高置信模型锚该方向 ${pct(modelOppositeProb, 1)} 比市场公允 ${pct(modelOppositeMkt, 1)} 低 ` +
+          `${Math.abs(modelOppositePp).toFixed(1)}pp（≥${MODEL_VETO_PP}pp）——仅公开基本面不足以支撑该方向，` +
+          `弃盘且不进每日回退（2026-12-27/12-30 教训）`
+      );
+      continue;
+    }
     if (!p.reason || !String(p.reason).trim()) {
       reject("缺少 reason：每场候选必须写明判断理由");
       continue;
@@ -2291,7 +2354,14 @@ async function runCalc() {
   if (!star && combos.length) console.log("预算内没有星标组合");
   if (dailyRequired && star) {
     daily = dailyRecord("A", star.legsSel, star.stake, []);
+    daily.preKickoffReview = preKickoffStatus(star.legsSel);
     console.log("每日推荐：A 级，沿用上述正式星标，不重复计额。");
+    if (daily.preKickoffReview === "pending")
+      console.log(
+        "⚠ 待临场复核：本组含距开球 >2 小时的腿——开球前 1~2 小时必须运行 review 复核（目标方向公允下降 ≥1.5pp 即作废，不补腿）；未完成复核不得执行、不得写入可执行金额（2026-12-30 教训）"
+      );
+    else
+      console.log("临场复核窗口已到：开球前 1~2 小时运行 review 确认报价与公允未逆动后再执行。");
   } else if (dailyRequired) {
     const pool = available.filter(({ rec }) => rec.format === "dev" && rec.lane !== "anti-fav");
     const choices = [];
@@ -2305,6 +2375,11 @@ async function runCalc() {
         .map(({ rec }) => rec.matchNumStr + "：" + rec.rejectReason);
       const stake = Math.min(bankroll * 0.001, maxTotal ?? Infinity) >= 2 ? 2 : 0;
       const choice = dailyRecord(weak ? "C" : "B", chosen, stake, reasons);
+      // 双废腿标注（教训 2026-12-29/12-30）：两腿均被正式单腿线拒收的回退组不是"合格"或
+      // "更好"的组合，只能当已披露的展示，禁止写成可执行金额
+      choice.bothRejected = chosen.length > 0 &&
+        chosen.every(({ rec }) => rec.status !== "合格" && rec.rejectReason);
+      choice.preKickoffReview = preKickoffStatus(chosen);
       if (!Number.isFinite(choice.ev)) return;
       if (choice.probability < minHit) reasons.push("联合概率低于正式下限");
       if (choice.ev <= minEv) reasons.push("整串 EV 未过正式线");
@@ -2321,6 +2396,16 @@ async function runCalc() {
       console.log(daily.legDetails.map((leg) => leg.matchNumStr + " " + leg.home + " vs " + leg.away + " " +
         (leg.pool === "had" ? "胜平负" : "让球(" + leg.goalLine + ")") + ({ h: "胜", d: "平", a: "负" })[leg.pick] + " @" + leg.odds).join(" 串 "));
       console.log(`综合奖金=${daily.oddsCombined.toFixed(2)}｜联合概率=${pct(daily.probability)}｜情景 EV=${pct(daily.ev)}（可能为负）`);
+      if (daily.bothRejected)
+        console.log(
+          "⚠⚠ 两腿均未过正式单腿线（非正式推荐·仅展示）：本组每条腿都已被正式 EV/凯利线拒收，不是\"合格\"或\"更好\"的组合；早盘未临场复核前一律按 0 元待复核观察，不得写入可执行金额（2026-12-29/12-30 教训）"
+        );
+      if (daily.preKickoffReview === "pending")
+        console.log(
+          "⚠ 待临场复核：本组含距开球 >2 小时的腿——开球前 1~2 小时必须运行 review 复核（目标方向公允下降 ≥1.5pp 即作废，不补腿）；未完成复核不得执行、不得写入可执行金额（2026-12-30 教训）"
+        );
+      else
+        console.log("临场复核窗口已到：开球前 1~2 小时运行 review 确认报价与公允未逆动后再执行。");
       console.log("未入正式推荐：" + daily.reasons.join("；"));
       for (const leg of daily.legDetails)
         console.log(`  ${leg.matchNumStr} [${leg.strength}] ${leg.reason}｜风险：${leg.risk || "证据影响可能已反映在报价中"}\n  ${leg.evidence.join("；")}`);
@@ -2454,9 +2539,30 @@ async function fetchResults() {
   const dayRows = rows.filter(
     (r) => String(r.matchNumStr ?? "").startsWith(weekday) && r.matchDate >= date
   );
-  if (!dayRows.length) {
+
+  // 逐场兜底候选（v1.27.0）：聚合赛果接口漏场时，用赛单文件（fetch 写出的 sporttery-matches-<date>.json）
+  // 里本业务日仍缺比分的场次，逐场查 getFixedBonusV1 的 sectionsNo999 补终场比分与收盘价——
+  // 这是 2026-12-23/27/29/30 复盘反复手工执行的口径，现落地为脚本。
+  const matchesPath = arg("--matches") ?? `./sporttery-matches-${date}.json`;
+  const perMatchPool = [];
+  let perMatchSource = null;
+  if (fs.existsSync(matchesPath)) {
+    try {
+      const md = JSON.parse(fs.readFileSync(matchesPath, "utf8"));
+      const known = new Set(dayRows.map((r) => String(r.matchNumStr)));
+      for (const m of md.matches ?? []) {
+        if (!m?.matchNumStr || m.matchId == null || known.has(String(m.matchNumStr))) continue;
+        perMatchPool.push(m);
+      }
+      perMatchSource = path.basename(matchesPath);
+    } catch {
+      console.log(`⚠ 赛单文件 ${matchesPath} 不是合法 JSON，跳过逐场兜底`);
+    }
+  }
+
+  if (!dayRows.length && !perMatchPool.length) {
     console.error(
-      `业务日 ${date}（${weekday}）在官方赛果接口中无记录：比赛可能尚未结束，稍后重试。`
+      `业务日 ${date}（${weekday}）在官方赛果接口中无记录，也没有可逐场兜底的赛单文件（${matchesPath}）：比赛可能尚未结束，稍后重试。`
     );
     process.exitCode = 1;
     return;
@@ -2497,7 +2603,7 @@ async function fetchResults() {
   }
   let closingFail = 0;
   const need = Object.entries(dayOut).filter(
-    ([n, v]) => wanted.has(n) && v.matchId != null
+    ([n, v]) => wanted.has(n) && v.matchId != null && v.source === "sporttery"
   );
   await inBatches(need, 4, async ([, v]) => {
     try {
@@ -2513,13 +2619,58 @@ async function fetchResults() {
     }
   });
 
+  // 逐场兜底抓取：聚合接口没给出的场次（含聚合接口完全无记录的业务日）
+  let perMatchUsed = 0;
+  let perMatchFail = 0;
+  let perMatchPending = 0;
+  let perMatchCancelled = 0;
+  await inBatches(perMatchPool, 4, async (m) => {
+    try {
+      const h = await fetchHistory(m.matchId);
+      if (h.cancelled) {
+        perMatchCancelled++;
+        return; // 取消场不记比分，calibrate 有取消处理
+      }
+      if (!h.finalScore) {
+        perMatchPending++;
+        return;
+      }
+      const lastHad = h.had.at(-1);
+      const lastHhad = h.hhad.at(-1);
+      dayOut[String(m.matchNumStr)] = {
+        score: h.finalScore,
+        half: null, // getFixedBonusV1 无半场比分字段（仅聚合接口有 sectionsNo1）
+        home: m.home ?? null,
+        away: m.away ?? null,
+        league: m.league ?? null,
+        matchId: m.matchId,
+        source: "sporttery-per-match",
+        closing: {
+          had: lastHad ? { h: lastHad.h, d: lastHad.d, a: lastHad.a } : null,
+          hhad: lastHhad
+            ? { h: lastHhad.h, d: lastHhad.d, a: lastHhad.a, goalLine: lastHhad.goalLine }
+            : null,
+        },
+      };
+      perMatchUsed++;
+    } catch {
+      perMatchFail++;
+    }
+  });
+
   doc.results[date] = { ...(doc.results[date] ?? {}), ...dayOut };
   fs.writeFileSync(outFile, JSON.stringify(doc, null, 2), "utf8");
 
   console.log(
     `业务日 ${date}（${weekday}）官方赛果：${Object.keys(dayOut).length} 场已完赛` +
-      (pending ? `，${pending} 场尚无全场比分（未完赛/延期/取消）` : "")
+      (pending ? `，${pending} 场聚合接口尚无全场比分` : "") +
+      (perMatchUsed ? `；其中 ${perMatchUsed} 场由逐场兜底补全（getFixedBonusV1 sectionsNo999，无半场比分）` : "") +
+      (perMatchPending ? `；逐场兜底后仍有 ${perMatchPending} 场无终场比分（未完赛/延期）` : "") +
+      (perMatchCancelled ? `；取消场 ${perMatchCancelled} 场不记分` : "") +
+      (perMatchFail ? `；逐场兜底失败 ${perMatchFail} 场` : "")
   );
+  if (perMatchUsed || perMatchFail || perMatchPending)
+    console.log(`逐场兜底来源：${perMatchSource ?? "（未找到赛单文件，可用 --matches 指定）"}`);
   console.log(`已写入：${outFile}（按业务日累积）`);
   if (wanted.size)
     console.log(
@@ -3057,6 +3208,203 @@ function runCalibrate() {
   );
 }
 
+// ---------------- review（临场复核，v1.27.0） ----------------
+
+// 开球前 1~2 小时对已提交候选做临场复核：重拉官方赛单取当前报价，逐腿对比提交时的公允概率。
+// 目标方向公允下降 ≥dropPp（默认 1.5pp）或让球线变动或未在售 → drop（作废，不补腿）。
+// 这是 2026-12-23/27/28/29/30 连续 5 次早盘复核落空后的自动化落地：报告里写"待复核"
+// 不等于完成复核，必须实际运行本命令并把结果记入实际投注台账的 preKickoffReviewStatus。
+async function runReview() {
+  const date = arg("--date", beijingDate());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) die("--date 需要 YYYY-MM-DD 格式（业务日）");
+  const predPath = arg("--pred") ?? `./sporttery-predictions-${date}.json`;
+  const outPath = arg("--out") ?? `./sporttery-review-${date}.json`;
+  const dropPp = Math.max(0, num(arg("--drop-pp")) ?? PRE_KICKOFF_REVIEW_PP * 100);
+  const devigMethod = arg("--devig", "shin") === "proportional" ? "proportional" : "shin";
+  if (!fs.existsSync(predPath))
+    die(`预测快照不存在：${predPath}（先运行 calc 生成，或用 --pred 指定）`);
+  const snap = JSON.parse(fs.readFileSync(predPath, "utf8"));
+  if (!snap || typeof snap !== "object" || !Array.isArray(snap.candidates))
+    die(`预测快照格式不对：${predPath}（应由 calc 写出）`);
+  if (snap.businessDate && snap.businessDate !== date)
+    die(`预测快照业务日 ${snap.businessDate} 与 --date ${date} 不一致`);
+
+  // 待复核腿 = 正式合格候选 + 每日回退腿（去重：同一腿以正式候选口径为准）
+  const legs = [];
+  const seen = new Set();
+  const keyOf = (leg) => `${leg.matchNumStr}|${leg.pool}|${leg.pick}`;
+  for (const c of snap.candidates) {
+    if (c.status !== "合格" || c.dropped) continue;
+    if (!c.matchNumStr || !["had", "hhad"].includes(c.pool) || !DIRS.includes(c.pick)) continue;
+    seen.add(keyOf(c));
+    legs.push({ ...c, origin: "formal" });
+  }
+  const daily = snap.daily && Array.isArray(snap.daily.legDetails) ? snap.daily : null;
+  if (daily)
+    for (const l of daily.legDetails) {
+      if (!l.matchNumStr || !["had", "hhad"].includes(l.pool) || !DIRS.includes(l.pick)) continue;
+      if (seen.has(keyOf(l))) continue;
+      seen.add(keyOf(l));
+      legs.push({ ...l, origin: `daily-${daily.tier}` });
+    }
+  if (!legs.length) {
+    console.log("预测快照中没有待复核的合格候选或每日回退腿，无需临场复核。");
+    return;
+  }
+
+  let live;
+  try {
+    live = await loadLiveSlate(date);
+  } catch (e) {
+    console.error(`错误：临场复核失败（实时赛单拉取失败）：${e?.message ?? e}`);
+    console.error("复核没有完成——早盘票在台账中必须保持「未复核」，不得当作已满足入场条件。");
+    fs.writeFileSync(
+      outPath,
+      JSON.stringify(
+        { reviewedAt: nowBeijing(), businessDate: date, status: "error", reason: String(e?.message ?? e), legs: [] },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    process.exitCode = 1;
+    return;
+  }
+  if (!live) {
+    console.error(`错误：实时赛单缺少业务日 ${date}，无法复核。`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const timestamp = (d, t) =>
+    /^\d{4}-\d{2}-\d{2}$/.test(d ?? "") && /^(?:[01]\d|2[0-3]):[0-5]\d/.test(t ?? "")
+      ? Date.parse(`${d}T${String(t).slice(0, 5)}+08:00`)
+      : NaN;
+  const now = Date.now();
+  const reviewed = [];
+  for (const leg of legs) {
+    const match = live.matches.find((m) => live.keyOf(m.matchNumStr) === String(leg.matchNumStr));
+    const row = {
+      matchNumStr: leg.matchNumStr,
+      pool: leg.pool,
+      pick: leg.pick,
+      origin: leg.origin,
+      desc: leg.desc ?? `${leg.matchNumStr} ${leg.home ?? ""} vs ${leg.away ?? ""}`,
+      oddsAt: leg.odds ?? null,
+      fairAt: leg.pMkt ?? null,
+      goalLineAt: leg.goalLine ?? null,
+      kickoff: null,
+      oddsNow: null,
+      fairNow: null,
+      fairDeltaPp: null,
+      status: "warn",
+      reason: null,
+      early: false,
+    };
+    if (!match) {
+      row.reason = "不在实时赛单（可能已开售结束或场次取消），按剔除处理前先人工确认";
+      reviewed.push(row);
+      continue;
+    }
+    const kickoffMs = timestamp(match.matchDate, match.matchTime);
+    row.kickoff = Number.isFinite(kickoffMs) ? new Date(kickoffMs + 8 * 3600 * 1000).toISOString().replace("T", " ").slice(0, 16) : null;
+    if (Number.isFinite(kickoffMs) && now >= kickoffMs) {
+      row.reason = "已开赛，无法复核（复核必须在开球前完成）";
+      reviewed.push(row);
+      continue;
+    }
+    if (Number.isFinite(kickoffMs) && kickoffMs - now > 2 * 3600 * 1000) row.early = true;
+    const quote = match[leg.pool];
+    const goalLineNow = leg.pool === "hhad" ? num(quote?.goalLine) : null;
+    row.goalLineNow = goalLineNow;
+    const oddsNow = num(quote?.[leg.pick]);
+    row.oddsNow = oddsNow;
+    if (!quote || (leg.pool === "hhad" && !Number.isInteger(goalLineNow)) || !oddsNow || oddsNow <= 1) {
+      row.reason = "该玩法未在售或无固定奖金报价，无法执行 → 按剔除处理";
+      row.status = "drop";
+      reviewed.push(row);
+      continue;
+    }
+    if (leg.pool === "hhad" && row.goalLineAt != null && goalLineNow !== num(row.goalLineAt)) {
+      row.reason = `让球线变动（${row.goalLineAt} → ${goalLineNow}），提交时依据的盘口已不存在 → 作废`;
+      row.status = "drop";
+      reviewed.push(row);
+      continue;
+    }
+    const fairNow = poolFair(quote, devigMethod);
+    row.fairNow = fairNow ? fairNow[leg.pick] : null;
+    if (!fairNow || row.fairAt == null) {
+      row.reason = "报价不全或快照缺少提交时公允概率，无法计算公允变动 → 人工复核";
+      reviewed.push(row);
+      continue;
+    }
+    row.fairDeltaPp = Number(((row.fairNow - row.fairAt) * 100).toFixed(1));
+    if (row.fairDeltaPp <= -dropPp) {
+      row.reason = `目标方向公允 ${pct(row.fairAt, 2)} → ${pct(row.fairNow, 2)}（${row.fairDeltaPp}pp）跌破 ${dropPp}pp 剔除线 → 作废，不补腿`;
+      row.status = "drop";
+    } else {
+      row.status = "pass";
+      row.reason = `公允 ${row.fairDeltaPp >= 0 ? "+" : ""}${row.fairDeltaPp}pp，未破 ${dropPp}pp 剔除线${row.early ? "；早于建议复核窗口，临场请再复核" : ""}`;
+    }
+    reviewed.push(row);
+  }
+
+  const summary = {
+    total: reviewed.length,
+    pass: reviewed.filter((r) => r.status === "pass").length,
+    drop: reviewed.filter((r) => r.status === "drop").length,
+    warn: reviewed.filter((r) => r.status === "warn").length,
+  };
+  fs.writeFileSync(
+    outPath,
+    JSON.stringify(
+      {
+        reviewedAt: nowBeijing(),
+        businessDate: date,
+        predPath: path.basename(predPath),
+        devig: devigMethod,
+        dropPp,
+        summary,
+        legs: reviewed,
+        // 实际投注台账必填字段（教训 2026-12-30）：早盘买入的票若未完成复核，结算前必须显示未复核
+        ledgerFields: {
+          preKickoffReviewStatus: summary.drop ? "dropped" : summary.warn ? "needs-attention" : "passed",
+          reviewedAt: nowBeijing(),
+          dropCondition: `目标方向公允较提交下降 ≥${dropPp}pp 或让球线变动或未在售即作废`,
+        },
+      },
+      null,
+      2
+    ),
+    "utf8"
+  );
+
+  console.log(
+    `== 临场复核（${date}｜快照 ${path.basename(predPath)}｜剔除线 ${dropPp}pp｜${devigMethod === "shin" ? "Shin" : "比例"}去水） ==`
+  );
+  for (const r of reviewed) {
+    const icon = r.status === "pass" ? "✅" : r.status === "drop" ? "⛔" : "⚠️";
+    const dirLabel = { h: "胜", d: "平", a: "负" }[r.pick];
+    const poolLabel = r.pool === "had" ? "胜平负" : `让球(${r.goalLineNow ?? r.goalLineAt ?? "?"})`;
+    console.log(
+      `${icon} ${r.matchNumStr} ${poolLabel}${dirLabel} [${r.origin}] ` +
+        `奖金 ${r.oddsAt ?? "?"} → ${r.oddsNow ?? "?"}｜公允 ${r.fairAt != null ? pct(r.fairAt, 2) : "?"} → ${r.fairNow != null ? pct(r.fairNow, 2) : "?"}` +
+        `${r.fairDeltaPp != null ? `（${r.fairDeltaPp >= 0 ? "+" : ""}${r.fairDeltaPp}pp）` : ""}｜开球 ${r.kickoff ?? "?"}${r.early ? "（早于复核窗口）" : ""}`
+    );
+    console.log(`   ${r.reason}`);
+  }
+  console.log(`\n复核结果：通过 ${summary.pass}｜作废 ${summary.drop}｜待人工 ${summary.warn}（已写入 ${outPath}）`);
+  if (summary.drop)
+    console.log(
+      "⛔ 触发剔除线的腿一律作废：不得执行、不得补腿、不改票；剩余腿无法成串就按弃盘处理。"
+    );
+  console.log(
+    "台账要求：实际票必须记录 preKickoffReviewStatus（passed/dropped/needs-attention/未复核）与复核时间；" +
+      "未完成复核的早盘票结算前必须标「未复核」，不得把早盘静态报价当作已通过临场确认。"
+  );
+  if (summary.drop) process.exitCode = 2;
+}
+
 // ---------------- main ----------------
 
 const cmd = process.argv[2];
@@ -3072,6 +3420,8 @@ if (cmd === "fetch") {
   runCalc().catch(failAsync);
 } else if (cmd === "results") {
   fetchResults().catch(failAsync);
+} else if (cmd === "review") {
+  runReview().catch(failAsync);
 } else if (cmd === "calibrate") {
   runCalibrate();
 } else if (cmd === "lessons") {
@@ -3083,7 +3433,9 @@ if (cmd === "fetch") {
       "  node sporttery_2c1.mjs model --data FILE [--date YYYY-MM-DD] [--out FILE] [--divergence-pp 8] [--doctor] [--devig shin|proportional]\n" +
       "      （俱乐部泊松模型锚：分歧筛查 + 净胜球参考 + 受限[数据]类证据；--doctor 检查 Python 与映射表）\n" +
       "  node sporttery_2c1.mjs calc --data FILE --picks FILE --bankroll N [--legs 2|3] [--min-ev 0.08] [--shrink 0.7] [--devig shin|proportional] [--dev-cap 20] [--hhad-cap 12] [--nolose-cap 16] [--dev-rel-cap 0.5] [--min-fair 0.18] [--min-hit 0.18] [--max-show 8] [--max-total N] [--show-gap] [--no-save] [--pred-out FILE] [--fav-min-ev 0.04] [--fav-min-fair 0.6] [--fav-stake-cap 1] [--anti-fav-gate on|off] [--open-grace-days 1] [--model FILE]\n" +
-      "  node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE]\n" +
+      "  node sporttery_2c1.mjs results [--date YYYY-MM-DD] [--out FILE] [--pred FILE] [--matches FILE]\n" +
+      "  node sporttery_2c1.mjs review [--date YYYY-MM-DD] [--pred FILE] [--out FILE] [--drop-pp 1.5] [--devig shin|proportional]\n" +
+      "      （临场复核：开球前 1~2 小时重拉官方赛单，目标方向公允下降 ≥1.5pp / 让球线变动 / 未在售 → 作废不补腿）\n" +
       "  node sporttery_2c1.mjs calibrate --pred FILE [--pred FILE2 ...] --results FILE [--matches FILE ...]\n" +
       "  node sporttery_2c1.mjs lessons [--compact] [--list] [--dir DIR] [--receipt FILE]\n" +
       "  （calc 开头校验 lessons 写入的读取回执，可用 --receipt FILE / --lessons-dir DIR 指定路径）"

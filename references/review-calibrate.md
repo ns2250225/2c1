@@ -15,7 +15,7 @@
    node <skill目录>/scripts/sporttery_2c1.mjs results --date 2026-11-28
    ```
 
-   脚本把该业务日全部已完赛场次的比分与**收盘固定奖金**写入 `./sporttery-results.json`（按业务日累积；同目录有预测快照时自动补查候选场次的让球盘收盘价，用于 CLV）。文件格式：
+   脚本把该业务日全部已完赛场次的比分与**收盘固定奖金**写入 `./sporttery-results.json`（按业务日累积；同目录有预测快照时自动补查候选场次的让球盘收盘价，用于 CLV）。**v1.27.0 起含逐场兜底**：聚合赛果接口漏场（实测常只返回 1~3 场终场）时，脚本自动按同目录 `sporttery-matches-<业务日>.json` 对缺失场次逐场查 `getFixedBonusV1` 顶层 `sectionsNo999` 补终场比分与收盘价（`--matches` 可显式指定赛单文件；补全行 `source: "sporttery-per-match"`，该接口无半场比分字段故 `half` 为 null；取消场不记分）。文件格式：
 
    ```json
    {
@@ -28,6 +28,14 @@
    ```
 
    比分为主队-客队；让球场次脚本会按 `goalLine` 自动折算实际让球结果。仅当官方赛果接口不可用时，才退回 WebSearch 多源交叉验证后手写 `score`（此时无 CLV）。延期/取消的场次没有比分，脚本自动跳过。
+
+2.5. **临场复核（早盘票的执行前置条件，开球前 1~2 小时执行）**：
+
+   ```bash
+   node <skill目录>/scripts/sporttery_2c1.mjs review --date 2026-11-28 --pred ./sporttery-predictions-2026-11-28.json
+   ```
+
+   重拉官方实时赛单，逐腿对比提交时公允概率：目标方向公允下降 ≥1.5pp（`--drop-pp` 可调）、让球线变动或该玩法未在售 → `drop`（作废，不补腿）。结果写 `./sporttery-review-<业务日>.json`，其中 `ledgerFields.preKickoffReviewStatus`（passed / dropped / needs-attention）与复核时间必须记入实际投注台账——**报告里写"早盘待复核观察"不等于完成复核**（2026-12-23/27/28/29/30 连续 5 次早盘复核落空教训）；未复核的票结算前必须标「未复核」。
 
 3. **跑校准**：
 

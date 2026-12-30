@@ -46,7 +46,7 @@ function fixture(context) {
   market();
   run('lessons', '--compact');
   run('fetch', '--no-history', '--date', date, '--out', 'data.json');
-  return { matches, market, calc, picks, assess, requestCount, run, read, write, date };
+  return { root, matches, market, calc, picks, assess, requestCount, run, read, write, date };
 }
 
 test('默认每日模式实时复核 A 级，仅一组星标且不重复计额', (context) => {
@@ -60,6 +60,9 @@ test('默认每日模式实时复核 A 级，仅一组星标且不重复计额',
   assert.equal(prediction.combos.filter((combo) => combo.starred).length, 1);
   assert.equal(prediction.combos[0].stake, prediction.daily.stake);
   assert.doesNotMatch(output, /今日弃盘/);
+  // v1.27.0：腿距开球 >2h → 待临场复核标记（教训 12-30）
+  assert.equal(prediction.daily.preKickoffReview, 'pending');
+  assert.match(output, /待临场复核/);
 });
 
 test('严格模式保留原星标，不产生每日组合', (context) => {
@@ -104,6 +107,9 @@ test('B 级按收缩后联合概率排序，非星标，保留原方向和原因
   assert.equal(daily.stake, 2);
   assert.equal(daily.starred, false);
   assert.equal(daily.formalRecommendation, false);
+  // v1.27.0：两腿均被正式单腿线拒收 → 双废腿标注（教训 12-29/12-30）
+  assert.equal(daily.bothRejected, true);
+  assert.match(output, /两腿均未过正式单腿线/);
   assert.deepEqual(prediction.combos, []);
 });
 
@@ -201,4 +207,92 @@ test('抓取时只因正式 EV 不可达的场次保留给每日评估', (contex
     assert.equal(data.mode, mode);
     assert.ok(data.matches.every((entry) => mode === 'strict' ? entry.screen.skip : entry.screen.dailyOnly));
   }
+});
+
+test('模型反方硬否决：高置信模型比市场低 ≥8pp 的方向直接拒收，不进每日回退', (context) => {
+  const { calc, picks, write, date } = fixture(context);
+  const modelReport = (pH) => ({
+    generatedAt: beijing(), businessDate: date, divergencePp: 8, kinds: ['poisson-club'],
+    dataSources: { baseSource: '内置快照(20260816)', xgSource: '内置快照(20260914)', xgDataDate: '2026-09-14',
+      liveCollection: { requested: 1, ok: 1, failed: 0, channelsUsed: [] } },
+    matches: {
+      测试001: { matchNumStr: '测试001', kind: 'poisson-club', confidence: 'ok',
+        pModel: { h: pH, d: 0.25, a: 0.3 - pH + 0.45 }, pMkt: { h: 0.6, d: 0.22, a: 0.18 },
+        goalLine: null, hhadGrid: null, notes: [] },
+    },
+  });
+  // 模型主胜 45% vs 市场公允 60% → −15pp ≤ −8pp → 硬否决
+  write('model-veto.json', modelReport(0.45));
+  const { output, prediction } = calc(picks, '--model', 'model-veto.json');
+  assert.match(output, /模型反方否决/);
+  const vetoed = prediction.candidates.find((c) => c.matchNumStr === '测试001');
+  assert.match(vetoed.rejectReason, /模型反方否决/);
+  assert.equal(vetoed.modelOppositePp, -15);
+  // 剩余合法候选不足两腿 → 今日弃盘（被否决候选不进 B/C 回退）
+  assert.equal(prediction.daily, null);
+  assert.deepEqual(prediction.combos, []);
+  // 模型反方仅 −3pp（未达阈值）→ 不否决，正常评估
+  write('model-soft.json', modelReport(0.57));
+  const ok = calc(picks, '--model', 'model-soft.json');
+  assert.doesNotMatch(ok.output, /模型反方否决/);
+  const kept = ok.prediction.candidates.find((c) => c.matchNumStr === '测试001');
+  assert.equal(kept.status, '合格');
+  assert.equal(kept.modelOppositePp, -3);
+});
+
+test('赛果聚合漏场时按赛单逐场兜底 sectionsNo999，取消场不记分', (context) => {
+  const { run, read, write, market, matches, date } = fixture(context);
+  const kickoffDate = date;
+  market(matches, {
+    history: {
+      1: { isCancel: 0, sectionsNo999: '2:1',
+        oddsHistory: { hadList: [{ h: '1.70', d: '3.60', a: '4.80', updateDate: kickoffDate, updateTime: '23:00:00' }], hhadList: [] } },
+      2: { isCancel: 1, sectionsNo999: '0:0', oddsHistory: { hadList: [], hhadList: [] } },
+      3: { isCancel: 0, sectionsNo999: '', oddsHistory: { hadList: [], hhadList: [] } },
+    },
+  });
+  const output = run('results', '--date', date, '--matches', 'data.json', '--out', 'results.json');
+  assert.match(output, /逐场兜底补全/);
+  assert.match(output, /取消/);
+  const day = read('results.json').results[date];
+  // 聚合接口漏场：测试001 由逐场兜底补全（比分 + 收盘价），测试002 取消不记分，测试003 无终场比分
+  assert.deepEqual(Object.keys(day), ['测试001']);
+  const row = day['测试001'];
+  assert.equal(row.source, 'sporttery-per-match');
+  assert.equal(row.score, '2-1');
+  assert.equal(row.half, null);
+  assert.deepEqual(row.closing.had, { h: 1.7, d: 3.6, a: 4.8 });
+  assert.equal(row.closing.hhad, null);
+  assert.equal(row.matchId, 1);
+  assert.match(output, /1 场无终场比分/);
+});
+
+test('临场复核 review：报价未动全过；公允逆动 ≥1.5pp 剔除并写台账状态', (context) => {
+  const { root, calc, assess, matches, market, read, date } = fixture(context);
+  const { prediction } = calc([assess(matches[0], 4),
+    { ...assess(matches[1], 7), pick: 'd' }, assess(matches[2], 5)], '--fav-min-fair', '0.8');
+  assert.equal(prediction.daily.tier, 'B');
+  const review = () => spawnSync(process.execPath, ['--require', mock, script,
+    'review', '--date', date, '--pred', 'pred.json', '--out', 'review.json'],
+    { cwd: root, encoding: 'utf8' });
+  // 正式合格候选 + 每日回退腿都进入复核（002d 为正式合格，001h/003h 来自每日 B 回退）
+  const review1 = review();
+  assert.equal(review1.status, 0, review1.stderr || review1.error?.message);
+  const first = read('review.json');
+  assert.equal(first.summary.total, 3);
+  assert.equal(first.summary.drop, 0);
+  assert.equal(first.ledgerFields.preKickoffReviewStatus, 'passed');
+  assert.ok(first.legs.every((leg) => leg.status === 'pass' && leg.early));
+  // 主胜奖金 1.60 → 1.72：测试001 目标方向公允约 −1.75pp ≤ −1.5pp → 剔除，退出码 2
+  matches[0].had.h = '1.72';
+  market();
+  const review2 = review();
+  assert.equal(review2.status, 2);
+  const second = read('review.json');
+  const dropped = second.legs.find((leg) => leg.matchNumStr === '测试001');
+  assert.equal(dropped.status, 'drop');
+  assert.ok(dropped.fairDeltaPp <= -1.5);
+  assert.equal(second.summary.drop, 1);
+  assert.equal(second.ledgerFields.preKickoffReviewStatus, 'dropped');
+  assert.match(review2.stdout, /作废，不补腿/);
 });
