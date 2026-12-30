@@ -1,6 +1,6 @@
 ---
 name: sporttery-2c1
-version: 1.24.0
+version: 1.25.0
 display_name: 竞彩2串1 · 每日推荐与严格模式
 display_name_en: Sporttery 2C1 Daily and Strict Picks
 when_to_use: '用户提到足彩、竞彩、2串1、二串一、串关、正EV、凯利公式、仓位管理，或想让你推荐今天/明天可买的竞彩比赛组合、输出竞彩分析报告、赛后复盘赛果并校准判断时使用。'
@@ -15,7 +15,7 @@ description_en: 'Football parlays: default daily-required mode chooses one evide
 
 每日模式在本次评估中按 A → B → C 仅选一组。A 是原正式星标，B/C 不是正 EV 承诺，可出现负期望。所有等级都要跨联赛、有支持原方向的可核验盘外证据、通过教训和实时赛单复核。缺少合法组合就写“今日弃盘”及具体原因，不用市场热门补腿。
 
-> **按需参考文档（日常推荐分析无需全读）**：回测依据与完整参数手册见 [references/methodology.md](references/methodology.md)；进入复盘模式时读 [references/review-calibrate.md](references/review-calibrate.md)；遇到 API/搜索不可用时读 [references/fallback-report.md](references/fallback-report.md)；俱乐部联赛跑模型锚前/环境异常时读 [references/model-guide.md](references/model-guide.md)。
+> **按需参考文档（日常推荐分析无需全读）**：回测依据与完整参数手册见 [references/methodology.md](references/methodology.md)；进入复盘模式时读 [references/review-calibrate.md](references/review-calibrate.md)；遇到 API/搜索不可用时读 [references/fallback-report.md](references/fallback-report.md)；俱乐部联赛跑模型锚前/环境异常时读 [references/model-guide.md](references/model-guide.md)；深查遇到盘口异动解读、伤停定档、战意/赛程场景时读 [references/rules-library.md](references/rules-library.md)（外部规则库 426 条的蒸馏与消解——只作检索视角与校验器，不作 evidence）；Step 4 涉及白名单联赛的专属检索视角读 [references/league-notes.md](references/league-notes.md)（11 联赛速查）。
 
 ---
 
@@ -57,6 +57,8 @@ EV / 凯利 f     = (p_used × O) − 1 ／ (O × p_used − 1) / (O − 1)
 2. **让球方被高估 / 受让方不会输**（结果证据）→ **首选让球 ±1 盘不败方向**〔客队不败 / 主队不败〕（让球 −1 负 / 让球 +1 胜），而非 `had` 受让方胜或平（只有证据明确指向"受让方能赢"才走 `had` 受让方胜）。若让球方公允 ≥60%，这三方向均属〔逆正路〕，须过硬门槛。
 3. **净胜球边际**（大胜 / 穿盘 / 恰赢一球，如对手门将+双中卫全缺且近况场均净负 2 球）→ `hhad` 净胜球方向（封顶 12pp）。严禁把仅指向"谁赢"的结果证据搬进净胜球方向抬偏离。
 4. **无法归类或维度矛盾** → 不提交。
+
+让球 ±1 / 净胜球方向写定前，对照模型锚输出的净胜球参考与规则库精度条目（[references/rules-library.md](references/rules-library.md) 第五节）：模型预期净胜球 1.0–1.4 的让(−1)胜不提交（赢 1 球即让平的死区）；强防弱攻 + 交锋 1-0 模式优先让平覆盖；受让方让平赔率 <3.0 禁推（窄覆盖）。精度条目只做方向归类校验，不改任何封顶。
 
 ---
 
@@ -133,6 +135,7 @@ node <skill目录>/scripts/sporttery_2c1.mjs model --data ./sporttery-matches-YY
 
 > **检索纪律**：**主代理直接按下方模板执行检索，不派发 Subagent**（两段式模板与早停门控本身就是节流设计，串行检索与深查已把 Token 控制在必要范围内）。
 > - **检索节流**：query 统一带时间限定词过滤旧闻——人员类（伤停/停赛/首发）优先用近 3–4 天具体日期，赛季级题材（动机/赛程/战术风格）用当月限定词（如 `2026年12月`）；优先从搜索摘要直接提取日期、事实与真实 URL，不逐篇抓取长文。
+> - **联赛专属视角**：待筛查联赛命中 [references/league-notes.md](references/league-notes.md) 时按该联赛卡片补查（换帅震荡、欧战双线、AFCON 征召、间歇期/冬歇期、人工草皮/旅行距离、出线算术等）并把联赛级基线（小球/大球/平局基线）并入反面权衡；命中场景在 reason 中写明依据，规则库条目本身不作 evidence。
 > - **例外与核验**：判定战术克制与 xG 异常需要正文内容时，最多打开 1–2 篇最相关的前瞻/数据长文；evidence 的 URL 必须真实检索所得——作为 dev 主项的证据（官方公告/关键数据）须打开核验页面可访问且内容相符，印证类可凭搜索摘要中的链接直引，严禁编造 URL。
 
 #### 1. 第一段 · 全量人员筛查（仅查待筛查场次，不得跳场）
@@ -180,6 +183,7 @@ node <skill目录>/scripts/sporttery_2c1.mjs model --data ./sporttery-matches-YY
   - 针对上面的**初步方向**的反方，查不利信息（己方隐患、对方利好、换帅/变阵、欧战/国际比赛日疲劳、极端天气/裁判等）。
 - **定点追加（可选）**：仅当以上命中明确突发线索（如官宣换帅、疑似官方停赛公告缺链接）时，再补查 1 条核实。
 - **`★异动` 场查无原因的处理**：深查三件套均查不到盘外原因的 `★异动` 场 → 弃盘（盘口/赔率结构不是证据，无 evidence 不提交）；既不反向提交，也不因「市场先动」提交异动方向本身。
+- **走势解读纪律**（rules-library 第二节）：异动方向不可单向解读为利好任一方——证据后顺势移动的解读可信、逆势移动时利好自己方向的解读打 5 折；「热门公允 ≥60% + 官方报价连升 ≥2 档」按诱盘验证三条件核对（对立方向信号矛盾 / 隐含概率异常 / 基本面硬伤），核不通过按真热处理并入反面权衡；退盘 ≠ 对手升盘。
 
 战术风格克制对照（印证维度，不单独计 dev；查询命中后按下表识别克制对——战术克制不代表一定爆冷，与 xG 异常、该方向盘口未动或逆动同现时才值得关注）：
 
@@ -306,9 +310,10 @@ node <skill目录>/scripts/sporttery_2c1.mjs calc --data ./sporttery-matches-YYY
 - **结论纪律**：反面证据 / 风险必须综合成一个明确判断——维持推荐，或改向 / veto / 弃盘；只列风险不下结论、一边推荐一边否定自己、用"可能 / 或许 / 建议观望"之类的对冲措辞代替结论，都算不合格报告，重写后再交付。
 - **教训**：不跳过 Step 0，不手写/改动读取回执；`calc`「教训对照」命中的条目逐条核对后才能推荐。
 - **正路 / 逆正路 / 让球红线**：正路不降证据标准；逆正路必须未定价；净胜球方向只吃边际证据（≤12pp）；不败方向 >12pp 须未定价；不碰公允 <18% 长赔。
+- **规则库视角红线**：外部规则库（rules-library.md / league-notes.md）只作检索视角、反面专查与方向校验器——不进 evidence、不作 dev 主项或印证项、不改任何封顶；与铁律冲突按铁律执行并指出差异。
 - **模型锚红线（俱乐部泊松）**：`model://` 证据必须逐字复制 model 子命令输出的规范证据行（calc 字节级校验），严禁手写、改数字、改措辞或跨场次复用；模型锚单独最多支撑 dev +4pp——**任何一票永远不可能只靠模型出票**，更高偏离必须有真实 URL 证据作主项；★分歧是深查指引不是 evidence；低置信（纯基准/近似参数/映射缺失）场次的模型输出不得引用；泊松锚是独立泊松近似（无 Dixon-Coles 修正、无伤停输入），只作粗粒度参考；模型大概率不比市场准（上游自述收盘赔率最强），真实增益由复盘 calibrate 的模型锚分组回答，长期跑输就收紧或停用。
 - **金额与快照**：金额为 2 元整数倍且总额不超预算；不删除/篡改 `sporttery-predictions-<业务日>.json`。
 
 ## 复盘模式
 
-用户要求"复盘 / 回顾 / 对比赛果 / 昨天准不准"时，读取 [references/review-calibrate.md](references/review-calibrate.md) 执行 `results` → `calibrate` → 全文 `lessons` → 新增教训文件（写入 `lessons/`，不追加进本文件；头部写「适用」标签，推翻或修正旧教训时写「作废 / 修正」行）。
+用户要求"复盘 / 回顾 / 对比赛果 / 昨天准不准"时，读取 [references/review-calibrate.md](references/review-calibrate.md) 执行 `results` → `calibrate` → 全文 `lessons` → 新增教训文件（写入 `lessons/`，不追加进本文件；头部写「适用」标签，推翻或修正旧教训时写「作废 / 修正」行；措辞对照 [references/rules-library.md](references/rules-library.md) 第六节修正纪律——单场教训首次套用只降级不翻转方向，≥3 场同向验证后才可作方向性翻转依据）。

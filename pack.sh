@@ -21,7 +21,7 @@ ZIP_FILE="$OUTPUT_DIR/$SKILL_NAME-v$SKILL_VERSION.zip"
 RUNTIME=(scripts/sporttery_2c1.mjs scripts/model_bridge.py scripts/club_poisson.py scripts/results_collect.py scripts/fotmob_collect.py scripts/clubs_zh2en.json scripts/leagues_zh2en.json scripts/team_aliases.json
   scripts/league-base-20260816.json scripts/league-xg-20260914.json scripts/BASELINE.md)
 shopt -s nullglob
-REFS=(references/fallback-report.md references/methodology.md references/review-calibrate.md references/model-guide.md)
+REFS=(references/fallback-report.md references/methodology.md references/review-calibrate.md references/model-guide.md references/rules-library.md references/league-notes.md)
 LESSONS=(lessons/*.md)
 EXAMPLE=examples/picks.example.json
 [ "${#REFS[@]}" -gt 0 ] && [ "${#LESSONS[@]}" -gt 0 ] || fail '没有参考文档或经验教训'
