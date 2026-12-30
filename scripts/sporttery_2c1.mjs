@@ -477,6 +477,7 @@ function screenMatchFeasibility(m, opts) {
 }
 
 async function fetchMatches() {
+  const t0 = Date.now();
   const date = arg("--date", beijingDate());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) die("--date 需要 YYYY-MM-DD 格式");
   const devigMethod = String(arg("--devig", "shin")).toLowerCase();
@@ -595,7 +596,7 @@ async function fetchMatches() {
   // 赔率变动历史（初盘 → 当前）：客观的"证据是否已被定价"参照，失败不影响主流程
   let historyFail = 0;
   if (!hasFlag("--no-history")) {
-    await inBatches(matches, 4, async (m) => {
+    await inBatches(matches, 6, async (m) => {
       if (m.matchId == null) return;
       try {
         m.history = await fetchHistory(m.matchId);
@@ -760,6 +761,7 @@ async function fetchMatches() {
         : `\n⚠ 经验教训尚未就绪：${st.reason}。calc 会因此拒绝计算——提交候选前先运行本脚本的 lessons --compact 子命令读完行动清单（SKILL.md Step 0）。`
     );
   }
+  console.log(`\nfetch 总耗时 ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 }
 
 // ---------------- model（俱乐部泊松模型锚） ----------------
@@ -831,6 +833,7 @@ function runModelDoctor() {
 }
 
 async function runModel() {
+  const t0 = Date.now();
   if (hasFlag("--doctor")) return runModelDoctor();
   const date = arg("--date", beijingDate());
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) die("--date 需要 YYYY-MM-DD 格式");
@@ -960,6 +963,7 @@ async function runModel() {
     if (e) console.log(`${m.matchNumStr}：${e.evidenceText}`);
   }
   console.log(`\n模型锚报告已写入：${outFile}（calc 加 --model ${outFile} 启用校验与快照记录）`);
+  console.log(`model 总耗时 ${((Date.now() - t0) / 1000).toFixed(1)}s（采集侧逐联赛耗时见上方 stderr 日志）`);
 }
 
 // ---------------- lessons ----------------

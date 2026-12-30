@@ -173,6 +173,29 @@ def _parse_league_page(raw, key, lid, slug):
     return team_out, league_avg, nfin
 
 
+def one(item, log):
+    """单联赛采集：联赛 SSR 赛果页 → 状态口径聚合。返回 (key, leagueData 或 {"error": ...})。
+
+    模块级函数（v1.26.0 起自 collect 闭包上提）：供 collect 并发调用，
+    也供 results_collect._fotmob_fetch 直接单联赛调用（不再为其新建线程池）。
+    """
+    key, lid, slug = item["key"], item["id"], item.get("slug") or ""
+    url = f"https://www.fotmob.com/leagues/{lid}/results/{slug}" if slug else \
+        f"https://www.fotmob.com/leagues/{lid}/results"
+    t0 = time.time()
+    try:
+        raw = _fetch_bytes(url, log)
+        teams, avg, nfin = _parse_league_page(raw, key, lid, slug)
+        n_with_form = sum(1 for t in teams.values() if t["home"] and t["away"])
+        log(f"  ✅ {key}（id={lid}）：{nfin} 场已完赛 / {len(teams)} 队（{n_with_form} 队双侧状态齐），"
+            f"{time.time() - t0:.1f}s")
+        return key, {"fetchedAt": now_bj(), "id": lid, "slug": slug, "url": url,
+                     "teams": teams, "leagueAvg": avg, "matchesUsed": nfin}
+    except Exception as e:
+        log(f"  ❌ {key}（id={lid}）：{e}")
+        return key, {"error": f"{type(e).__name__}: {e}"}
+
+
 def collect(needed, log):
     """并发采集 needed = [{"key", "id", "slug"}, ...]（key=竞彩联赛名，运行内去重）。
 
@@ -188,26 +211,9 @@ def collect(needed, log):
 
     log(f"实时状态采集（FotMob 方案A · {len(dedup)} 联赛，Googlebot UA SSR）：{'、'.join(dedup)}")
 
-    def one(item):
-        key, lid, slug = item["key"], item["id"], item.get("slug") or ""
-        url = f"https://www.fotmob.com/leagues/{lid}/results/{slug}" if slug else \
-            f"https://www.fotmob.com/leagues/{lid}/results"
-        t0 = time.time()
-        try:
-            raw = _fetch_bytes(url, log)
-            teams, avg, nfin = _parse_league_page(raw, key, lid, slug)
-            n_with_form = sum(1 for t in teams.values() if t["home"] and t["away"])
-            log(f"  ✅ {key}（id={lid}）：{nfin} 场已完赛 / {len(teams)} 队（{n_with_form} 队双侧状态齐），"
-                f"{time.time() - t0:.1f}s")
-            return key, {"fetchedAt": now_bj(), "id": lid, "slug": slug, "url": url,
-                         "teams": teams, "leagueAvg": avg, "matchesUsed": nfin}
-        except Exception as e:
-            log(f"  ❌ {key}（id={lid}）：{e}")
-            return key, {"error": f"{type(e).__name__}: {e}"}
-
     out = {}
     with ThreadPoolExecutor(max_workers=WORKERS) as ex:
-        for key, val in ex.map(one, dedup.values()):
+        for key, val in ex.map(lambda it: one(it, log), dedup.values()):
             out[key] = val
     return out
 

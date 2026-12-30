@@ -38,8 +38,22 @@ for script in "${RUNTIME[@]}"; do
   case "$script" in
     *.mjs) node --check "$script" ;;
     *.json) node -e "JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'))" "$script" ;;
-    *.py) command -v python >/dev/null 2>&1 && python -c "import ast,sys; ast.parse(open(sys.argv[1],encoding='utf-8').read())" "$script" \
-            || echo "（未检测到 python，跳过 $script 语法检查）" ;;
+    *.py)
+      # 逐个真实执行探测（v1.26.0）：Windows Store 的 python 占位符 command -v 能找到但执行必失败，
+      # 仅凭 command -v 会误判——与 sporttery_2c1.mjs findPython() 同口径
+      PY_BIN=""
+      for cand in python python3 py; do
+        if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "pass" >/dev/null 2>&1; then
+          PY_BIN="$cand"
+          break
+        fi
+      done
+      if [ -n "$PY_BIN" ]; then
+        "$PY_BIN" -c "import ast,sys; ast.parse(open(sys.argv[1],encoding='utf-8').read())" "$script" \
+          || fail "$script 语法检查未通过（$PY_BIN）"
+      else
+        echo "（未检测到可用的 python/python3/py，跳过 $script 语法检查）"
+      fi ;;
   esac
 done
 # 映射表完整性：俱乐部映射不得含空值，联赛表 club 项需 base，_intlNames 为字符串数组

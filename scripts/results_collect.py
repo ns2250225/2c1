@@ -48,9 +48,14 @@ if str(_SCRIPT_DIR) not in sys.path:  # python -I 不自动把脚本目录加入
 import fotmob_collect as fm  # noqa: E402  同目录：复用传输（_fetch_bytes/now_bj）与状态口径常量
 
 ALIASES_FILE = Path(__file__).resolve().parent / "team_aliases.json"
-WORKERS = 4           # 并发抓取数（与 fotmob_collect 同）
+WORKERS = 8           # 联赛级并发抓取数（v1.26.0：4→8；联赛内通道回退链仍串行，通道优先级不变）
 SWITCH_MONTH = 6      # ≥6月按新赛季推算起始年（6-7月源未就绪会自然失败→下一通道/回退）
 CHANNEL_ORDER = ("fd", "fxdl", "fotmob")
+# 全局软截止（秒，v1.26.0）：过点后未完成的联赛按既有"采集失败→快照回退"路径显式标注返回，
+# 保证 model 总能在 Node spawnSync 300s 硬杀线内产出完整报告（此前最坏 8-18 分钟会被整体杀死）。
+# 取值依据：在途超时链上限 = 单联赛一个通道的 2 次尝试 ×（30s 超时 + 2s 间隔，curl 子进程
+# 硬上限 45s）≈ 92s，200 + 92 = 292s < 300s，软截止后最多再跑一条在途链也来得及返回。
+DEADLINE_S = 200
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -218,21 +223,26 @@ def _fxdl_fetch(cfg, log):
 
 def _fotmob_fetch(cfg, key, log):
     sub = {"key": key, "id": cfg["id"], "slug": cfg.get("slug") or ""}
-    res = fm.collect([sub], log)
-    val = res.get(key) or {}
+    _, val = fm.one(sub, log)  # v1.26.0：直接调单联赛函数，不再经 fm.collect 为单条任务新建线程池
     if val.get("error"):
         raise RuntimeError(val["error"])
     return val
 
 
-def _one(item, aliases, log):
-    """单联赛回退链：fd → fxdl → fotmob，首个成功通道返回。"""
+def _one(item, aliases, log, deadline=None):
+    """单联赛回退链：fd → fxdl → fotmob，首个成功通道返回；过全局软截止即停（显式报错→下游快照回退）。"""
     key = item["key"]
     tried = []
     for chan in CHANNEL_ORDER:
         cfg = item.get(chan)
         if not cfg:
             continue
+        if deadline is not None and time.monotonic() > deadline:
+            cut = f"全局采集软截止（{DEADLINE_S}s）已到"
+            if tried:
+                return key, {"error": "全部通道失败：" + "；".join(f"{c}: {e}" for c, e in tried)
+                             + f"；{cut}，剩余通道未尝试"}
+            return key, {"error": f"{cut}，本联赛未尝试任何通道——按快照回退处理（绝不冒充实时）"}
         t0 = time.time()
         try:
             if chan == "fd":
@@ -279,13 +289,19 @@ def collect(needed, log):
     if not dedup:
         return {}
     n_ch = sum(1 for it in dedup.values() for c in CHANNEL_ORDER if it.get(c))
-    log(f"实时状态采集（多通道回退链 fd→fxdl→FotMob · {len(dedup)} 联赛 / {n_ch} 通道）：{'、'.join(dedup)}")
+    log(f"实时状态采集（多通道回退链 fd→fxdl→FotMob · {len(dedup)} 联赛 / {n_ch} 通道 · "
+        f"并发{WORKERS} · 软截止{DEADLINE_S}s）：{'、'.join(dedup)}")
     aliases = _load_aliases(log)
 
     out = {}
+    t0 = time.time()
+    deadline = time.monotonic() + DEADLINE_S
     with ThreadPoolExecutor(max_workers=WORKERS) as ex:
-        for key, val in ex.map(lambda it: _one(it, aliases, log), dedup.values()):
+        for key, val in ex.map(lambda it: _one(it, aliases, log, deadline), dedup.values()):
             out[key] = val
+    ok = sum(1 for v in out.values() if not v.get("error"))
+    log(f"实时状态采集结束：成功 {ok}/{len(out)} 联赛，总耗时 {time.time() - t0:.1f}s"
+        + (f"（{len(out) - ok} 联赛失败 → 下游按既有路径快照回退）" if ok < len(out) else ""))
     return out
 
 
