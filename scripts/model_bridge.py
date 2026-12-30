@@ -14,7 +14,8 @@
      算每队联赛内近 5 主/客场场均进失；运行内按联赛去重，不做跨运行缓存。
      采集失败不中断：该场回退内置 xG 快照（低置信）或纯基准锚。
   2. 竞彩俱乐部中文名 → FotMob 英文名（clubs_zh2en.json，与联赛页球队键全量核对一致）；
-     映射不到的场次显式标注（低置信，不得作为 evidence）。
+     支持精确名、显式简称别名与长度 ≥2 的唯一前缀兜底（如 布伦特→布伦特福德→Brentford）。
+     歧义简称绝不猜测；映射不到的场次显式标注（低置信，不得作为 evidence）。
   3. λ 与泊松网格计算在 club_poisson.py（λ 公式改编自上游 MIT 代码 poisson_predict.py
      V10.36，含署名）。联赛攻防基准 = 内置快照（scripts/ 下 league-base JSON，上游内容材料，
      保留所有权利，按引用方式内置并署名）；缺该联赛 → 内置近似参数（低置信）。
@@ -70,6 +71,68 @@ def norm_name(s):
     return re.sub(r"[^0-9a-z]+", "", s)
 
 
+def normalize_club_name(s):
+    """中文队名规整：NFKC、去全部空白、casefold；用于精确兜底与简称前缀匹配。"""
+    s = unicodedata.normalize("NFKC", str(s or ""))
+    return re.sub(r"\s+", "", s).casefold()
+
+
+def resolve_club_name(clubs_map, zh):
+    """竞彩中文队名 → FotMob 英文名，返回 (英文名, 命中方式) 或 (None, 原因)。
+
+    顺序：精确键 → NFKC/空白规整后的精确键 → 长度 ≥2 的唯一前缀。
+    例：布伦特→布伦特福德→Brentford；埃斯托→埃斯托里尔→Estoril。
+    前缀只接受唯一英文目标；出现歧义绝不猜测，避免串错队名这种更严重的静默错误。
+    """
+    raw = str(zh or "").strip()
+    if not raw:
+        return None, "中文名为空"
+    if raw in clubs_map:
+        return clubs_map[raw], "精确"
+    target = normalize_club_name(raw)
+    exact_targets = set()
+    candidates = []
+    for key, value in clubs_map.items():
+        if str(key).startswith("_") or not isinstance(value, str) or not value.strip():
+            continue
+        nk = normalize_club_name(key)
+        if not nk:
+            continue
+        if nk == target:
+            exact_targets.add(value)
+        candidates.append((nk, value, key))
+    if len(exact_targets) == 1:
+        return next(iter(exact_targets)), "规整精确"
+    if len(exact_targets) > 1:
+        return None, "简称歧义（匹配 " + " / ".join(sorted(exact_targets)) + "）"
+    if len(target) < 2:
+        return None, "简称过短（至少 2 个字符）"
+    hits = {}
+    for nk, value, key in candidates:
+        if nk.startswith(target):
+            hits.setdefault(value, []).append(key)
+    if len(hits) == 1:
+        value, keys = next(iter(hits.items()))
+        return value, f"唯一前缀→{keys[0]}"
+    if len(hits) > 1:
+        return None, "简称歧义（匹配 " + " / ".join(sorted(hits)) + "）"
+    return None, "未收录"
+
+
+def bind_club_names(clubs_map, names):
+    """为一场比赛把解析到的中文输入名绑定到英文名，供实时解析与 xG 回退共用。"""
+    bound = dict(clubs_map)
+    resolved = []
+    for zh in names:
+        if not zh or zh in bound:
+            continue
+        en, via = resolve_club_name(clubs_map, zh)
+        if en:
+            bound[zh] = en
+            resolved.append((zh, en, via))
+    return bound, resolved
+
+
 def resolve_live_form(col, clubs_map, home_zh, away_zh):
     """从一场联赛的实时采集数据解析双侧状态。
 
@@ -89,6 +152,8 @@ def resolve_live_form(col, clubs_map, home_zh, away_zh):
     misses = []
     for side, zh in (("home", home_zh), ("away", away_zh)):
         en = clubs_map.get(zh)
+        if not en:
+            en, _ = resolve_club_name(clubs_map, zh)
         if not en:
             misses.append(f"{zh}队名映射缺失")
             continue
@@ -126,7 +191,7 @@ def main():
     clubs_map = load_json_map(CLUBS_MAP_FILE)
     leagues_map = load_json_map(LEAGUES_MAP_FILE)
 
-    log(f"俱乐部泊松锚：联赛配置 {len(leagues_map)} 条｜队名映射 {len(clubs_map)} 条")
+    log(f"俱乐部泊松锚：联赛配置 {len(leagues_map)} 条｜队名映射 {len(clubs_map)} 条（含官方简称别名；支持唯一前缀解析）")
     base, base_src = club_poisson.load_league_base()
     xg, xg_src = club_poisson.load_xg_base()
     log(f"内置基准：攻防 {base_src or '缺失（缺省联赛用内置近似参数）'}｜xG回退快照 {xg_src or '缺失'}")
@@ -179,10 +244,14 @@ def main():
                 "reason": f"联赛「{league_key}」无攻防基准配置 → 不做模型锚",
             })
             continue
-        live = resolve_live_form(collected.get(league_key), clubs_map, m.get("home"), m.get("away"))
+        home_zh, away_zh = m.get("home"), m.get("away")
+        match_clubs, resolved_names = bind_club_names(clubs_map, [home_zh, away_zh])
+        for zh, en, via in resolved_names:
+            log(f"队名简称解析：{zh} → {en}（{via}）")
+        live = resolve_live_form(collected.get(league_key), match_clubs, home_zh, away_zh)
         try:
             out_matches[num] = club_poisson.build_club_entry(
-                m, meta, base, xg, clubs_map, business_date, args.out, live, club_poisson.XG_DATA_DATE
+                m, meta, base, xg, match_clubs, business_date, args.out, live, club_poisson.XG_DATA_DATE
             )
         except Exception as e:
             errors.append({"matchNumStr": num, "error": f"{type(e).__name__}: {e}"})

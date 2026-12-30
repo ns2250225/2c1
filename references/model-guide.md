@@ -39,7 +39,7 @@ node <skill目录>/scripts/sporttery_2c1.mjs model --doctor
 | 韩K联 | 仅 fotmob（无 fd/fxdl 免费源；fd 的 KOR.csv 实为挪威数据） | 同上 | 快照回退 / 纯基准 |
 | 欧冠资格赛/欧罗巴资格赛 | 无通道 | —（恒低置信） | 纯基准 |
 
-- **队名映射缺失**（竞彩新译名/升降级新队）→ 该场退化快照回退/纯基准 + 低置信；往 `clubs_zh2en.json` 补一行即可（英文名必须与 FotMob 联赛页球队键一致；12 个有 xG 快照的联赛 216 队已全量核对一致）。fd/fxdl 源队名出现新写法时先往 `team_aliases.json` 补一条（目标必须是 `clubs_zh2en.json` 里的英文名，回归测试会校验别名值完整性）。
+- **队名映射缺失**（竞彩新译名/升降级新队）→ 该场退化快照回退/纯基准 + 低置信；v1.26.1 起桥接在精确映射之外，会自动尝试 NFKC/空白规整和长度 ≥2 的唯一前缀（如 布伦特→布伦特福德→Brentford；富勒→富勒姆→Fulham），并同时复用于实时采集与 xG 快照回退；多目标歧义或过短简称不会被猜测。仍无法命中时再往 `clubs_zh2en.json` 补显式别名（英文名必须与 FotMob 联赛页球队键一致；12 个有 xG 快照的联赛 216 队已全量核对一致）。fd/fxdl 源队名出现新写法时先往 `team_aliases.json` 补一条（目标必须是 `clubs_zh2en.json` 里的英文名，回归测试会校验别名值完整性）。
 - **FotMob 联赛 id 漂移**：FotMob 会重编联赛 id（实测：意甲 91→55、德甲 35→54、法甲 4→53、MLS→130）。采集报「allMatches 为空/应用壳页」时先核对 id——用 `curl -s -A "Googlebot UA" https://www.fotmob.com/leagues/{id}` 看 27 字节重定向提示里的规范 slug。
 - **口径局限**：独立泊松近似（无 Dixon-Coles 修正）、无伤停/临场输入、状态是赛果统计（不知道阵容）、状态样本=联赛内近 5 主/客（上游 team_form.py 为全赛事口径，样本稍广）——只作粗粒度参考，不改 12pp/16pp 封顶。
 

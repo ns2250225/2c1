@@ -76,6 +76,10 @@ test('映射表与桥接脚本随技能存在且结构完整', () => {
   assert.ok(ckeys.every((k) => typeof cm[k] === 'string' && cm[k].trim()));
   assert.equal(cm['曼联'], 'Manchester United');
   assert.equal(cm['利物浦'], 'Liverpool');
+  assert.equal(cm['布伦特'], 'Brentford', '竞彩官方简称别名');
+  assert.equal(cm['诺丁汉'], 'Nottingham Forest', '竞彩官方简称别名');
+  assert.equal(cm['伊普斯'], 'Ipswich Town', '竞彩官方简称别名');
+  assert.equal(cm['埃斯托里'], 'Estoril', '竞彩官方简称别名');
   assert.equal(cm['伯明翰'], 'Birmingham City', '英冠映射（v1.22.0 实时采集新增）');
   assert.equal(cm['迈阿密国际'], 'Inter Miami CF', '美职联映射（v1.22.0 实时采集新增）');
   const lg = JSON.parse(readFileSync(leaguesMap, 'utf8'));
@@ -295,6 +299,92 @@ test('俱乐部泊松锚（实时采集桥接·离线回放集成）：实时→
   const ss = report.dataSources.statusSummary;
   assert.deepEqual({ live: ss.live, snapshotFallback: ss.snapshotFallback, baselineOnly: ss.baselineOnly },
     { live: 1, snapshotFallback: 1, baselineOnly: 1 }, 'statusSummary 应逐场计数');
+});
+
+test('队名简称解析（v1.26.1）：官方简称、唯一前缀、歧义拒绝与 xG 回退共用', (context) => {
+  const py = ['python', 'python3'].find((cmd) => {
+    const p = spawnSync(cmd, ['-c', 'print("ok")'], { encoding: 'utf8', timeout: 15000 });
+    return p.status === 0 && String(p.stdout).includes('ok');
+  });
+  if (!py) return context.skip('未找到 python/python3，跳过简称解析集成测试');
+  const bridge = join(modelDir, 'model_bridge.py');
+  const root = mkdtempSync(join(tmpdir(), 'sporttery-club-alias-'));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const date = beijing().slice(0, 10);
+
+  // ① 直接调用解析器：官方显式别名、未显式收录简称的唯一前缀、歧义/过短拒绝
+  const probeCode = [
+    'import json, sys',
+    `sys.path.insert(0, ${JSON.stringify(modelDir)})`,
+    'import model_bridge',
+    'cm = model_bridge.load_json_map(model_bridge.CLUBS_MAP_FILE)',
+    "names = ['布伦特', '诺丁汉', '伊普斯', '埃斯托里', '富勒', '皇家', '曼']",
+    'print(json.dumps({n: model_bridge.resolve_club_name(cm, n) for n in names}, ensure_ascii=False))',
+  ].join('\n');
+  const probeRes = spawnSync(py, ['-I', '-c', probeCode], { encoding: 'utf8', timeout: 30000 });
+  assert.equal(probeRes.status, 0, (probeRes.stderr || '') + (probeRes.stdout || ''));
+  const probe = JSON.parse(probeRes.stdout);
+  assert.equal(probe['布伦特'][0], 'Brentford');
+  assert.equal(probe['诺丁汉'][0], 'Nottingham Forest');
+  assert.equal(probe['伊普斯'][0], 'Ipswich Town');
+  assert.equal(probe['埃斯托里'][0], 'Estoril');
+  assert.equal(probe['富勒'][0], 'Fulham', '未显式收录的简称应由唯一前缀解析');
+  assert.match(probe['富勒'][1], /唯一前缀/);
+  assert.equal(probe['皇家'][0], null, '多个不同英文目标的简称必须拒绝');
+  assert.match(probe['皇家'][1], /歧义/);
+  assert.equal(probe['曼'][0], null);
+  assert.match(probe['曼'][1], /过短/);
+
+  // ② 桥接离线回放：官方简称实时命中；唯一前缀简称实时命中；葡超采集失败时简称走 xG 快照
+  const formFile = join(root, 'collected.json');
+  const formSide = { gf: 1.4, ga: 1.1, n: 5 };
+  const liveTeam = { home: formSide, away: formSide };
+  writeFileSync(formFile, JSON.stringify({
+    英超: {
+      fetchedAt: `${date} 12:00`, id: 47, slug: 'premier-league',
+      teams: {
+        'Brentford': liveTeam, 'Nottingham Forest': liveTeam,
+        'Ipswich Town': liveTeam, 'Fulham': liveTeam,
+      },
+      leagueAvg: { hg: 1.5, ag: 1.3, nFinished: 170 },
+    },
+    葡超: { error: 'RuntimeError: 抓取失败（模拟离线回退）' },
+  }));
+  const req = {
+    businessDate: date, divergencePp: 8,
+    matches: [
+      { matchNumStr: '简称001', home: '布伦特', away: '诺丁汉', league: '英超', goalLine: -1,
+        pMkt: { h: 0.4, d: 0.28, a: 0.32 } },
+      { matchNumStr: '简称002', home: '伊普斯', away: '富勒', league: '英超', goalLine: -1,
+        pMkt: { h: 0.4, d: 0.28, a: 0.32 } },
+      { matchNumStr: '简称003', home: '埃斯托', away: '阿尔维卡', league: '葡超', goalLine: 1,
+        pMkt: { h: 0.34, d: 0.28, a: 0.38 } },
+    ],
+  };
+  const res = spawnSync(py, ['-I', bridge, '--out', 'sporttery-model-alias.json', '--form-file', formFile],
+    { input: JSON.stringify(req), cwd: root, encoding: 'utf8', timeout: 120000 });
+  assert.equal(res.status, 0, (res.stderr || '') + (res.stdout || '').slice(0, 300));
+  const report = JSON.parse(res.stdout);
+  const live1 = report.matches['简称001'];
+  assert.equal(live1.confidence, 'ok');
+  assert.equal(live1.form.source, 'live');
+  assert.equal(live1.form.home.teamEn, 'Brentford');
+  assert.equal(live1.form.away.teamEn, 'Nottingham Forest');
+  const live2 = report.matches['简称002'];
+  assert.equal(live2.confidence, 'ok');
+  assert.equal(live2.form.source, 'live');
+  assert.equal(live2.form.home.teamEn, 'Ipswich Town');
+  assert.equal(live2.form.away.teamEn, 'Fulham', '唯一前缀简称应命中实时状态');
+  const snap = report.matches['简称003'];
+  assert.equal(snap.confidence, 'low');
+  assert.equal(snap.form.source, 'snapshot', '采集失败时简称也应命中 xG 快照回退');
+  assert.equal(snap.form.home.teamEn, 'Estoril');
+  assert.equal(snap.form.away.teamEn, 'Alverca');
+  assert.equal(snap.lambda.status, '含状态·快照回退(2026-09-14)');
+  const ss = report.dataSources.statusSummary;
+  assert.deepEqual({ live: ss.live, snapshotFallback: ss.snapshotFallback, baselineOnly: ss.baselineOnly },
+    { live: 2, snapshotFallback: 1, baselineOnly: 0 });
+  assert.match(res.stderr, /队名简称解析：埃斯托 → Estoril（唯一前缀/);
 });
 
 test('俱乐部泊松锚（真联网集成·可选）：单联赛实时采集 → 含状态·实时 ok', (context) => {

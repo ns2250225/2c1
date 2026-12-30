@@ -125,8 +125,8 @@ to_win_path() {
 if command -v zip >/dev/null 2>&1; then
   TARGET="$(to_win_path "$ARCHIVE")"
   (cd "$STAGE" && zip -qr "$TARGET" "$SKILL_NAME")
-elif command -v python3 >/dev/null 2>&1; then
-  (cd "$STAGE" && python3 -m zipfile -c archive.zip "$SKILL_NAME")
+elif [ -n "${PY_BIN:-}" ]; then
+  (cd "$STAGE" && "$PY_BIN" -m zipfile -c archive.zip "$SKILL_NAME")
 elif command -v powershell.exe >/dev/null 2>&1; then
   ROOT_WIN="$(to_win_path "$STAGE/$SKILL_NAME")" ZIP_WIN="$(to_win_path "$ARCHIVE")" \
     powershell.exe -NoProfile -Command 'Compress-Archive -LiteralPath $env:ROOT_WIN -DestinationPath $env:ZIP_WIN'
@@ -137,9 +137,9 @@ fi
 if command -v unzip >/dev/null 2>&1; then
   unzip -tq "$ARCHIVE" >/dev/null
   unzip -q "$ARCHIVE" -d "$STAGE/verified"
-elif command -v python3 >/dev/null 2>&1; then
-  python3 -m zipfile -t "$ARCHIVE"
-  python3 -m zipfile -e "$ARCHIVE" "$STAGE/verified"
+elif [ -n "${PY_BIN:-}" ]; then
+  "$PY_BIN" -m zipfile -t "$ARCHIVE"
+  "$PY_BIN" -m zipfile -e "$ARCHIVE" "$STAGE/verified"
 elif command -v powershell.exe >/dev/null 2>&1; then
   ZIP_WIN="$(to_win_path "$ARCHIVE")" STAGE_WIN="$(to_win_path "$STAGE")" \
     powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:ZIP_WIN -DestinationPath (Join-Path $env:STAGE_WIN "verified")'
