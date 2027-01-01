@@ -297,7 +297,7 @@ test('临场复核 review：报价未动全过；公允逆动 ≥1.5pp 剔除并
   assert.match(review2.stdout, /作废，不补腿/);
 });
 
-test('方向轨：全场每场一个推荐结果，证据方向覆盖与状态分离', (context) => {
+test('方向轨：全场每场覆盖双列，证据方向覆盖与状态分离', (context) => {
   const { calc, picks } = fixture(context);
   // 3 场可售：001/002 为 1.60/4.50/5.40，003 为 1.30/5.50/9.50（比例去水公允最高方向均为主胜）
   const { output, prediction } = calc(picks);
@@ -309,6 +309,13 @@ test('方向轨：全场每场一个推荐结果，证据方向覆盖与状态�
     assert.ok(['strong', 'moderate', 'slight'].includes(d.state), `state=${d.state}`);
     assert.ok(['candidate', 'watch', 'no_edge'].includes(d.valueState), `value=${d.valueState}`);
     assert.ok(['h', 'd', 'a'].includes(d.dir), `dir=${d.dir}`);
+    // v1.28.2：每场固定带胜平负与让球两列；无让球报价也要显式给出不可用状态
+    assert.equal(d.had.dir, d.dir);
+    assert.equal(d.had.pool, 'had');
+    assert.equal(d.hhad.pool, 'hhad');
+    assert.equal(d.hhad.dir, null);
+    assert.equal(d.hhad.state, 'unavailable');
+    assert.equal(d.hhad.hasQuote, false);
   }
   // 合格候选同时是 A 级串关腿：001/002 提交 had 主胜 → 方向跟随腿〔串关腿〕+ 来源 evidence + 价值 candidate
   for (const num of ['测试001', '测试002']) {
@@ -333,6 +340,8 @@ test('方向轨：全场每场一个推荐结果，证据方向覆盖与状态�
   assert.equal(m3.state, 'strong');
   assert.ok(m3.leadPp >= 18, `leadPp=${m3.leadPp}`);
   assert.ok(m3.pFair != null);
+  assert.match(output, /测试003.*推荐：胜.*‖ 让球：无推荐结果｜状态：无报价（无让球报价）/);
+  assert.match(output, /让球推荐汇总：.*无推荐结果 3/);
 });
 
 test('方向轨：非弱候选未过线仍跟随其方向（来源 evidence-watch）；无报价场 unavailable', (context) => {
@@ -356,6 +365,10 @@ test('方向轨：非弱候选未过线仍跟随其方向（来源 evidence-watc
   const m3 = dirs.find((d) => d.matchNumStr === '测试003');
   assert.equal(m3.dir, null);
   assert.equal(m3.state, 'unavailable');
+  assert.equal(m3.had.dir, null);
+  assert.equal(m3.had.hasQuote, false);
+  assert.equal(m3.hhad.dir, null);
+  assert.equal(m3.hhad.state, 'unavailable');
   assert.match(m3.note, /无可串玩法/);
   assert.match(output, /无推荐结果｜状态：无报价/);
 });
@@ -458,12 +471,30 @@ test('方向轨与价值轨必须一致（v1.28.1）：推荐腿 > 非弱候选 
   assert.equal(h1.dir, 'a');
   assert.equal(h1.basis, 'parlay');
   assert.equal(h1.state, 'moderate');
-  assert.equal(h1.modelCheck, 'handicap-row');
+  assert.equal(h1.modelCheck, 'none');
   assert.equal(h1.parlayLeg.sameDirection, true);
   assert.match(hp.output, /测试001.*推荐：让球\(-1\)盘负〔串关腿〕｜状态：中｜公允 40%（次方向 胜 31%，领先 \+8\.9pp）｜价值：证据未过线｜串关腿（B 级回退腿·未过正式线）/);
+  // v1.28.2 双列：让球腿同步到让球列；同场胜平负列独立保留市场基准，不丢让球结果也不覆盖胜平负
+  assert.equal(h1.hhad.dir, 'a');
+  assert.equal(h1.hhad.pool, 'hhad');
+  assert.equal(h1.hhad.goalLine, -1);
+  assert.equal(h1.hhad.basis, 'parlay');
+  assert.equal(h1.had.pool, 'had');
+  assert.equal(h1.had.dir, 'h');
+  assert.equal(h1.had.goalLine, null);
+  assert.equal(h1.had.basis, 'market');
+  assert.equal(h1.had.source, 'market-baseline');
+  assert.equal(h1.had.state, 'strong');
+  assert.equal(h1.had.parlayLeg, null);
+  assert.equal(h1.had.legFollowed, false);
+  assert.match(hp.output, /测试001.*推荐：让球\(-1\)盘负〔串关腿〕.*‖ 胜平负：胜｜状态：★强.*｜价值：无证据/);
+  assert.match(hp.output, /测试002.*推荐：胜｜状态：★强.*｜价值：无证据 ‖ 让球：无推荐结果｜状态：无报价（无让球报价）/);
+  assert.match(hp.output, /测试003.*推荐：胜〔串关腿〕.*‖ 让球：无推荐结果｜状态：无报价（无让球报价）/);
   write('results.json', { results: { [date]: { 测试001: { score: '0-1' }, 测试003: { score: '1-0' } } } });
   const calH = run('calibrate', '--pred', 'pred.json', '--results', 'results.json');
   assert.match(calH, /方向轨评分（逐场推荐结果 × 实际赛果，v1\.28\.0；n=2，跨 1 个业务日）：命中 2（100\.0%）/);
+  assert.match(calH, /让球方向评分（每场让球列 × 实际赛果，v1\.28\.2；n=1，跨 1 个业务日）：命中 1（100\.0%）/);
+  assert.match(calH, /按来源：证据方向（合格） n=0｜证据候选（未过线\/回退腿） 1\/1=100\.0%｜市场基准方向 n=0/);
   assert.equal(read('pred.json').perMatchDirections.length, 3);
 });
 
@@ -558,4 +589,152 @@ test('calibrate 方向轨评分：逐场方向 × 赛果输出命中率/Brier/�
   } } });
   const output2 = run('calibrate', '--pred', 'pred.json', '--results', 'results.json');
   assert.match(output2, /方向轨评分（逐场推荐结果 × 实际赛果，v1\.28\.0；n=2，跨 1 个业务日）：命中 1（50\.0%）/);
+});
+
+test('逐场双列（v1.28.2）：每场固定胜平负+让球，无让球报价显式标注，让球列独立结算', (context) => {
+  const { calc, assess, matches, market, run, write, read, date } = fixture(context);
+  const withHhad = (entry) => ({
+    ...entry,
+    hhad: { h: '2.80', d: '3.10', a: '2.18', goalLine: '-1' },
+    poolList: [...entry.poolList, { poolCode: 'HHAD', poolStatus: 'Selling', allUp: '0', bettingAllup: '1' }],
+  });
+  // 001 有让球腿、003 有胜平负腿且让球列只有市场基准、002 完全无让球报价
+  market([withHhad(matches[0]), matches[1], withHhad(matches[2])]);
+  run('fetch', '--no-history', '--date', date, '--out', 'data.json');
+  const { output, prediction } = calc([
+    { ...assess(matches[0], 3), pool: 'hhad', pick: 'a' },
+    assess(matches[2], 5),
+  ], '--fav-min-fair', '0.8');
+  assert.equal(prediction.daily.tier, 'B');
+  const rows = prediction.perMatchDirections;
+  assert.equal(rows.length, 3);
+  for (const row of rows) {
+    assert.equal(row.had.pool, 'had');
+    assert.equal(row.hhad.pool, 'hhad');
+    assert.ok(['h', 'd', 'a', null].includes(row.had.dir));
+    assert.ok(['h', 'd', 'a', null].includes(row.hhad.dir));
+  }
+  const m1 = rows.find((x) => x.matchNumStr === '测试001');
+  assert.equal(m1.pool, 'hhad');
+  assert.equal(m1.dir, 'a');
+  assert.equal(m1.hhad.basis, 'parlay');
+  assert.equal(m1.hhad.dir, 'a');
+  assert.equal(m1.hhad.goalLine, -1);
+  assert.equal(m1.hhad.legFollowed, true);
+  assert.equal(m1.had.basis, 'market');
+  assert.equal(m1.had.dir, 'h');
+  assert.equal(m1.had.valueState, 'no_edge');
+  assert.equal(m1.had.parlayLeg, null);
+  assert.match(output, /测试001.*推荐：让球\(-1\)盘负〔串关腿〕.*‖ 胜平负：胜｜状态：★强.*｜价值：无证据/);
+  const m2 = rows.find((x) => x.matchNumStr === '测试002');
+  assert.equal(m2.pool, 'had');
+  assert.equal(m2.had.basis, 'market');
+  assert.equal(m2.had.dir, 'h');
+  assert.equal(m2.had.valueState, 'no_edge');
+  assert.equal(m2.hhad.dir, null);
+  assert.equal(m2.hhad.state, 'unavailable');
+  assert.equal(m2.hhad.hasQuote, false);
+  assert.equal(m2.hhad.quoteAvailable, false);
+  assert.match(output, /测试002.*推荐：胜｜状态：★强.*｜价值：无证据 ‖ 让球：无推荐结果｜状态：无报价（无让球报价）/);
+  const m3 = rows.find((x) => x.matchNumStr === '测试003');
+  assert.equal(m3.pool, 'had');
+  assert.equal(m3.had.basis, 'parlay');
+  assert.equal(m3.hhad.basis, 'market');
+  assert.equal(m3.hhad.dir, 'a');
+  assert.equal(m3.hhad.source, 'market-baseline');
+  assert.equal(m3.hhad.valueState, 'no_edge');
+  assert.match(output, /测试003.*推荐：胜〔串关腿〕.*‖ 让球\(-1\)：负｜状态：中.*｜价值：无证据/);
+  assert.match(output, /两轨一致性：与串关腿方向不一致 0 场（推荐腿方向已同步到逐场推荐）/);
+  assert.match(output, /让球推荐汇总：.*无推荐结果 1｜来源：/);
+  // 001 让球(-1)负在 1-0 时折算为让球平（未中）；003 胜平负主胜在 2-0 命中，但让球(-1)主胜才中、基准客胜未中。
+  // 让球列 n=2（001 回退腿 + 003 市场基准）按各自让球线独立结算，不复用胜平负命中。
+  write('results.json', { results: { [date]: {
+    测试001: { score: '1-0' },
+    测试002: { score: '2-1' },
+    测试003: { score: '2-0' },
+  } } });
+  const cal = run('calibrate', '--pred', 'pred.json', '--results', 'results.json');
+  assert.match(cal, /让球方向评分（每场让球列 × 实际赛果，v1\.28\.2；n=2，跨 1 个业务日）：命中 0（0\.0%）/);
+  assert.match(cal, /按来源：证据方向（合格） n=0｜证据候选（未过线\/回退腿） 0\/1=0\.0%｜市场基准方向 0\/1=0\.0%/);
+  assert.match(cal, /让球列与主推荐列独立评分.*让球线折算/);
+  // 弱让球候选不跟随：让球列回到该盘口市场基准，⚠ 写进让球列与双列一致性汇总，胜平负列不受影响
+  const altEvidence = { ...assess(matches[0], 3), pool: 'hhad', pick: 'h', strength: 'weak',
+    evidence: [`[官方] ${date} 合成公告 https://example.org/${matches[0].matchId}`] };
+  const weak = calc([altEvidence], '--fav-min-fair', '0.8');
+  assert.equal(weak.prediction.daily, null);
+  const w = weak.prediction.perMatchDirections.find((x) => x.matchNumStr === '测试001');
+  assert.equal(w.pool, 'hhad');
+  assert.equal(w.hhad.basis, 'market');
+  assert.equal(w.hhad.dir, 'a');
+  assert.equal(w.hhad.source, 'market-baseline');
+  assert.equal(w.hhad.notFollowed, 'weak');
+  assert.equal(w.hhad.conflict.candidate, true);
+  assert.equal(w.had.basis, 'market');
+  assert.equal(w.had.dir, 'h');
+  assert.equal(w.had.notFollowed, null);
+  assert.match(w.hhad.note, /⚠候选方向 胜 未跟随（弱证据）/);
+  assert.match(weak.output, /推荐：让球\(-1\)盘负｜状态：中.*｜价值：证据未过线｜.*⚠候选方向 胜 未跟随（弱证据）/);
+  assert.match(weak.output, /候选方向未跟随 1 场（测试001）/);
+  // 胜平负未开售、只有让球盘时，主推荐也能自动落到让球列，胜平负列如实写无报价
+  const hhadOnly = { ...withHhad(matches[0]), had: undefined,
+    poolList: withHhad(matches[0]).poolList.filter((pool) => pool.poolCode === 'HHAD') };
+  market([hhadOnly, matches[1], matches[2]]);
+  run('fetch', '--no-history', '--date', date, '--out', 'data.json');
+  const onlyHhad = calc([], '--fav-min-fair', '0.8');
+  const onlyRow = onlyHhad.prediction.perMatchDirections.find((x) => x.matchNumStr === '测试001');
+  assert.equal(onlyRow.pool, 'hhad');
+  assert.equal(onlyRow.dir, 'a');
+  assert.equal(onlyRow.hhad.basis, 'market');
+  assert.equal(onlyRow.had.dir, null);
+  assert.equal(onlyRow.had.state, 'unavailable');
+  assert.equal(onlyRow.had.hasQuote, false);
+  assert.match(onlyHhad.output, /测试001.*推荐：让球\(-1\)盘负｜.*‖ 胜平负：无推荐结果｜状态：无报价（无报价）/);
+});
+
+test('逐场双列模型交叉核对（v1.28.2）：让球列要求模型同线并独立降级，按盘口计入冲突汇总', (context) => {
+  const { calc, matches, market, run, write, date } = fixture(context);
+  const withHhad = {
+    ...matches[0],
+    hhad: { h: '2.80', d: '3.10', a: '2.18', goalLine: '-1' },
+    poolList: [...matches[0].poolList, { poolCode: 'HHAD', poolStatus: 'Selling', allUp: '0', bettingAllup: '1' }],
+  };
+  market([withHhad, matches[1], matches[2]]);
+  run('fetch', '--no-history', '--date', date, '--out', 'data.json');
+  const report = (goalLine) => ({
+    generatedAt: beijing(), businessDate: date, divergencePp: 8, kinds: ['poisson-club'],
+    dataSources: { baseSource: '内置快照(20260816)', xgSource: '内置快照(20260914)', xgDataDate: '2026-09-14',
+      liveCollection: { requested: 1, ok: 1, failed: 0, channelsUsed: [] } },
+    matches: {
+      测试001: { matchNumStr: '测试001', kind: 'poisson-club', confidence: 'ok',
+        pModel: { h: 0.605, d: 0.215, a: 0.18 }, pMkt: { h: 0.605, d: 0.215, a: 0.18 },
+        goalLine, hhadGrid: { homeCover: 0.66, push: 0.19, awayCover: 0.15 }, notes: [],
+        divergence: { maxAbs: 34.6 }, divergent: true },
+    },
+  });
+  write('model.json', report(-1));
+  const { output, prediction } = calc([], '--model', 'model.json');
+  const m1 = prediction.perMatchDirections.find((x) => x.matchNumStr === '测试001');
+  assert.equal(m1.pool, 'had');
+  assert.equal(m1.had.modelCheck, 'agree');
+  assert.equal(m1.had.state, 'strong');
+  assert.equal(m1.hhad.modelCheck, 'oppose');
+  assert.equal(m1.hhad.modelAgree, false);
+  assert.equal(m1.hhad.modelDir, 'h');
+  assert.equal(m1.hhad.altDir, 'h');
+  assert.equal(m1.hhad.state, 'slight');
+  assert.equal(m1.hhad.divergenceMaxAbs, 34.6);
+  assert.equal(m1.hhad.conflict.model, true);
+  assert.equal(m1.had.conflict.model, false);
+  assert.match(output, /测试001.*推荐：胜.*‖ 让球\(-1\)：负｜状态：弱.*模型分歧（模型方向胜）.*反向指向 胜/);
+  assert.match(output, /模型看低推荐方向（★分歧）1 场（测试001（让球））/);
+  // 模型让球网格不是当前盘口：不作交叉核对、不降级，也不冒充冲突
+  write('model.json', report(-2));
+  const changed = calc([], '--model', 'model.json');
+  const lineChanged = changed.prediction.perMatchDirections.find((x) => x.matchNumStr === '测试001');
+  assert.equal(lineChanged.hhad.modelCheck, 'line-changed');
+  assert.equal(lineChanged.hhad.state, 'moderate');
+  assert.equal(lineChanged.hhad.altDir, null);
+  assert.equal(lineChanged.hhad.conflict.model, false);
+  assert.match(changed.output, /让球\(-1\)：负.*让球线变动（未交叉核对）/);
+  assert.match(changed.output, /模型看低推荐方向（★分歧）0 场/);
 });
