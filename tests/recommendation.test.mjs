@@ -310,16 +310,21 @@ test('方向轨：全场每场一个推荐结果，证据方向覆盖与状态�
     assert.ok(['candidate', 'watch', 'no_edge'].includes(d.valueState), `value=${d.valueState}`);
     assert.ok(['h', 'd', 'a'].includes(d.dir), `dir=${d.dir}`);
   }
-  // 证据合格候选覆盖方向：001/002 提交 had 主胜 →〔证据方向〕+ 价值 candidate
+  // 合格候选同时是 A 级串关腿：001/002 提交 had 主胜 → 方向跟随腿〔串关腿〕+ 来源 evidence + 价值 candidate
   for (const num of ['测试001', '测试002']) {
     const d = dirs.find((x) => x.matchNumStr === num);
     assert.equal(d.dir, 'h');
+    assert.equal(d.pool, 'had');
+    assert.equal(d.basis, 'parlay');
     assert.equal(d.source, 'evidence');
     assert.equal(d.valueState, 'candidate');
-    assert.match(d.note, /证据方向/);
-    assert.match(d.note, /已入串关评估/);
+    assert.match(d.note, /串关腿（A 级合格腿）/);
+    assert.equal(d.parlayLeg.sameDirection, true);
+    assert.equal(d.conflict.parlay, false);
     assert.equal(d.modelAgree, null);
   }
+  assert.match(output, /推荐：胜〔串关腿〕｜状态：★强/);
+  assert.match(output, /两轨一致性：与串关腿方向不一致 0 场（推荐腿方向已同步到逐场推荐）/);
   // 无证据场：市场基准方向 + no_edge + 状态 strong（003 比例去水公允约 0.73，领先次方向约 56pp）
   const m3 = dirs.find((d) => d.matchNumStr === '测试003');
   assert.equal(m3.dir, 'h');
@@ -330,9 +335,9 @@ test('方向轨：全场每场一个推荐结果，证据方向覆盖与状态�
   assert.ok(m3.pFair != null);
 });
 
-test('方向轨：候选被拒收标 watch 且方向不覆盖；无报价场 unavailable', (context) => {
+test('方向轨：非弱候选未过线仍跟随其方向（来源 evidence-watch）；无报价场 unavailable', (context) => {
   const { calc, matches, market, assess, run, date } = fixture(context);
-  // dev=4 → EV 未过正式线被拒收（每日模式）；003 改为无 had 报价 → 方向轨 unavailable
+  // dev=4 → EV 未过正式线被拒收（每日模式）但为非弱证据 → 方向轨跟随候选；003 改为无 had 报价 → 方向轨 unavailable
   market([matches[0], matches[1], { ...matches[2], had: undefined }]);
   run('fetch', '--no-history', '--date', date, '--out', 'data.json');
   const { output, prediction } = calc([assess(matches[0], 4)]);
@@ -341,9 +346,13 @@ test('方向轨：候选被拒收标 watch 且方向不覆盖；无报价场 una
   assert.equal(dirs.length, 3);
   const m1 = dirs.find((d) => d.matchNumStr === '测试001');
   assert.equal(m1.valueState, 'watch');
-  assert.equal(m1.source, 'market-baseline');
+  assert.equal(m1.source, 'evidence-watch');
+  assert.equal(m1.basis, 'candidate');
   assert.equal(m1.dir, 'h');
-  assert.match(m1.note, /有候选未过线/);
+  assert.equal(m1.evidenceCheck, 'watch');
+  assert.equal(m1.candDir, 'h');
+  assert.equal(m1.conflict.candidate, false);
+  assert.match(m1.note, /^跟随证据候选（未过线：采信p后 EV=/);
   const m3 = dirs.find((d) => d.matchNumStr === '测试003');
   assert.equal(m3.dir, null);
   assert.equal(m3.state, 'unavailable');
@@ -351,39 +360,178 @@ test('方向轨：候选被拒收标 watch 且方向不覆盖；无报价场 una
   assert.match(output, /无推荐结果｜状态：无报价/);
 });
 
-test('方向轨模型锚交叉核对：模型分歧状态降一级，方向仍以市场为底', (context) => {
+test('方向轨与价值轨必须一致（v1.28.1）：推荐腿 > 非弱候选 > 市场基准；弱/模型否决候选不跟随并标注', (context) => {
+  const { calc, assess, matches, run, write, read, date, market } = fixture(context);
+  const altEvidence = (entry, dev) => ({ ...assess(entry, dev), evidence: [`[官方] ${date} 合成公告 https://example.org/${entry.matchId}`] });
+  // 场景 A：B 级回退组 [001 平 dev3（非弱、EV 未过线）] + [003 胜 dev5] → 逐场推荐跟随腿：001 推荐平（弱，落后市场最高方向）
+  const { output, prediction } = calc([{ ...assess(matches[0], 3), pick: 'd' }, assess(matches[2], 5)], '--fav-min-fair', '0.8');
+  assert.equal(prediction.daily.tier, 'B');
+  const m1 = prediction.perMatchDirections.find((d) => d.matchNumStr === '测试001');
+  assert.equal(m1.pool, 'had');
+  assert.equal(m1.dir, 'd');
+  assert.equal(m1.basis, 'parlay');
+  assert.equal(m1.source, 'evidence-watch');
+  assert.equal(m1.state, 'slight');
+  assert.ok(m1.leadPp < 0, `leadPp=${m1.leadPp}`);
+  assert.equal(m1.runnerUpDir, 'h');
+  assert.equal(m1.parlayLeg.sameDirection, true);
+  assert.deepEqual(m1.conflict, { model: false, candidate: false, parlay: false });
+  assert.match(m1.note, /^串关腿（B 级回退腿·未过正式线）/);
+  assert.match(output, /测试001.*推荐：平〔串关腿〕｜状态：弱｜公允 22%（最高方向 胜 61%，落后 39\.0pp）｜价值：证据未过线｜串关腿（B 级回退腿·未过正式线）/);
+  const m3 = prediction.perMatchDirections.find((d) => d.matchNumStr === '测试003');
+  assert.equal(m3.dir, 'h');
+  assert.equal(m3.source, 'evidence-watch');
+  assert.equal(m3.basis, 'parlay');
+  assert.match(m3.note, /串关腿（B 级回退腿·未过正式线）/);
+  assert.match(output, /两轨一致性：与串关腿方向不一致 0 场（推荐腿方向已同步到逐场推荐）｜模型看低推荐方向（★分歧）0 场｜候选方向未跟随 0 场/);
+  // calibrate：按来源分组含「证据候选（未过线/回退腿）」；001 开出 0-0 → 跟随的候选方向命中
+  write('results.json', { results: { [date]: { 测试001: { score: '0-0' }, 测试002: { score: '0-1' }, 测试003: { score: '1-0' } } } });
+  const cal = run('calibrate', '--pred', 'pred.json', '--results', 'results.json');
+  assert.match(cal, /方向轨评分（逐场推荐结果 × 实际赛果，v1\.28\.0；n=3，跨 1 个业务日）：命中 2（66\.7%）/);
+  assert.match(cal, /按来源：证据方向（合格） n=0｜证据候选（未过线\/回退腿） 2\/2=100\.0%｜市场基准方向 0\/1=0\.0%/);
+  assert.doesNotMatch(cal, /冲突行对照/);
+  // 场景 B：无展示组合（单腿）时，非弱候选方向仍跟随——候选方向就是分析员对该场的推荐结果
+  const single = calc([{ ...assess(matches[0], 3), pick: 'd' }], '--fav-min-fair', '0.8');
+  assert.equal(single.prediction.daily, null);
+  const s1 = single.prediction.perMatchDirections.find((d) => d.matchNumStr === '测试001');
+  assert.equal(s1.dir, 'd');
+  assert.equal(s1.basis, 'candidate');
+  assert.equal(s1.source, 'evidence-watch');
+  assert.equal(s1.parlayLeg, null);
+  assert.match(single.output, /测试001.*推荐：平〔证据候选〕｜状态：弱｜公允 22%（最高方向 胜 61%，落后 39\.0pp）｜价值：证据未过线｜跟随证据候选（未过线：采信p后 EV=/);
+  // 场景 C：弱证据候选不成串 → 不跟随，推荐回到市场基准并 ⚠ 标注、计数
+  const weakOnly = calc([{ ...altEvidence(matches[0], 4), pick: 'd', strength: 'weak' }], '--fav-min-fair', '0.8');
+  const w = weakOnly.prediction.perMatchDirections.find((d) => d.matchNumStr === '测试001');
+  assert.equal(w.dir, 'h');
+  assert.equal(w.basis, 'market');
+  assert.equal(w.source, 'market-baseline');
+  assert.equal(w.state, 'strong');
+  assert.equal(w.candDir, 'd');
+  assert.equal(w.notFollowed, 'weak');
+  assert.equal(w.conflict.candidate, true);
+  assert.match(w.note, /^有候选未过线：候选方向 胜平负平（弱证据仅可参与每日 C 级）；⚠候选方向 平 未跟随（弱证据）/);
+  assert.match(weakOnly.output, /测试001.*推荐：胜｜状态：★强｜.*｜价值：证据未过线｜有候选未过线：候选方向 胜平负平（弱证据仅可参与每日 C 级）；⚠候选方向 平 未跟随（弱证据）/);
+  assert.match(weakOnly.output, /候选方向未跟随 1 场（测试001）/);
+  // 场景 D：弱证据腿进了 C 级展示组 → 跟随腿（推荐腿优先级最高）
+  const weakLegs = calc([{ ...altEvidence(matches[0], 4), pick: 'd', strength: 'weak' }, { ...altEvidence(matches[1], 4), strength: 'weak' }], '--fav-min-fair', '0.8');
+  assert.equal(weakLegs.prediction.daily.tier, 'C');
+  const wl = weakLegs.prediction.perMatchDirections.find((d) => d.matchNumStr === '测试001');
+  assert.equal(wl.dir, 'd');
+  assert.equal(wl.basis, 'parlay');
+  assert.equal(wl.source, 'evidence-watch');
+  assert.equal(wl.evidenceCheck, 'weak');
+  assert.equal(wl.conflict.candidate, false);
+  assert.match(wl.note, /^串关腿（C 级回退腿·未过正式线）/);
+  assert.match(weakLegs.output, /与串关腿方向不一致 0 场（推荐腿方向已同步到逐场推荐）｜模型看低推荐方向（★分歧）0 场｜候选方向未跟随 0 场/);
+  // 场景 E：高置信模型对候选方向看低 ≥8pp → 模型反方硬否决，候选不跟随；calibrate 输出冲突行对照
+  write('model.json', { generatedAt: beijing(), businessDate: date, divergencePp: 8, kinds: ['poisson-club'],
+    dataSources: { baseSource: '内置快照(20260816)', xgSource: '内置快照(20260914)', xgDataDate: '2026-09-14',
+      liveCollection: { requested: 1, ok: 1, failed: 0, channelsUsed: [] } },
+    matches: { 测试001: { matchNumStr: '测试001', kind: 'poisson-club', confidence: 'ok',
+      pModel: { h: 0.75, d: 0.12, a: 0.13 }, pMkt: { h: 0.605, d: 0.215, a: 0.18 }, goalLine: null, hhadGrid: null, notes: [],
+      divergence: { maxAbs: 14.5 }, divergent: true } } });
+  const vetoed = calc([{ ...assess(matches[0], 3), pick: 'd' }], '--fav-min-fair', '0.8', '--model', 'model.json');
+  const v = vetoed.prediction.perMatchDirections.find((d) => d.matchNumStr === '测试001');
+  assert.equal(v.dir, 'h');
+  assert.equal(v.source, 'market-baseline');
+  assert.equal(v.notFollowed, 'model-veto');
+  assert.equal(v.modelCheck, 'confirm');
+  assert.equal(v.state, 'strong');
+  assert.equal(v.conflict.candidate, true);
+  assert.match(vetoed.prediction.candidates[0].rejectReason, /模型反方硬否决|模型/);
+  assert.match(v.note, /⚠候选方向 平 未跟随（模型反方硬否决）/);
+  assert.match(vetoed.output, /候选方向未跟随 1 场（测试001）/);
+  write('results.json', { results: { [date]: { 测试001: { score: '0-0' }, 测试003: { score: '1-0' } } } });
+  const calV = run('calibrate', '--pred', 'pred.json', '--results', 'results.json');
+  assert.match(calV, /冲突行对照（模型★分歧看低或候选未跟随）：推荐方向 0\/1=0\.0%｜未跟随候选方向 1\/1=100\.0%/);
+  // 场景 F：让球腿按让球口径展示与评分（001 让球(-1)负 @2.18 未过线 → B 级腿）
+  const withHhad = { ...matches[0], hhad: { h: '2.80', d: '3.10', a: '2.18', goalLine: '-1' },
+    poolList: [...matches[0].poolList, { poolCode: 'HHAD', poolStatus: 'Selling', allUp: '0', bettingAllup: '1' }] };
+  market([withHhad, matches[1], matches[2]]);
+  run('fetch', '--no-history', '--date', date, '--out', 'data.json');
+  const hp = calc([{ ...assess(matches[0], 3), pool: 'hhad', pick: 'a' }, { ...assess(matches[2], 5), evidence: [`[官方] ${date} 合成公告 https://example.net/${matches[2].matchId}`] }], '--fav-min-fair', '0.8');
+  assert.equal(hp.prediction.daily.tier, 'B');
+  assert.deepEqual(hp.prediction.daily.legDetails.map((leg) => [leg.pool, leg.pick, leg.goalLine]), [['hhad', 'a', -1], ['had', 'h', null]]);
+  const h1 = hp.prediction.perMatchDirections.find((d) => d.matchNumStr === '测试001');
+  assert.equal(h1.pool, 'hhad');
+  assert.equal(h1.goalLine, -1);
+  assert.equal(h1.dir, 'a');
+  assert.equal(h1.basis, 'parlay');
+  assert.equal(h1.state, 'moderate');
+  assert.equal(h1.modelCheck, 'handicap-row');
+  assert.equal(h1.parlayLeg.sameDirection, true);
+  assert.match(hp.output, /测试001.*推荐：让球\(-1\)盘负〔串关腿〕｜状态：中｜公允 40%（次方向 胜 31%，领先 \+8\.9pp）｜价值：证据未过线｜串关腿（B 级回退腿·未过正式线）/);
+  write('results.json', { results: { [date]: { 测试001: { score: '0-1' }, 测试003: { score: '1-0' } } } });
+  const calH = run('calibrate', '--pred', 'pred.json', '--results', 'results.json');
+  assert.match(calH, /方向轨评分（逐场推荐结果 × 实际赛果，v1\.28\.0；n=2，跨 1 个业务日）：命中 2（100\.0%）/);
+  assert.equal(read('pred.json').perMatchDirections.length, 3);
+});
+
+test('方向轨模型锚交叉核对：按符号+幅度降级，低置信不参与，方向仍以市场为底', (context) => {
   const { calc, write, date } = fixture(context);
-  const modelReport = (divergent, modelH) => ({
+  const modelReport = (pModel, { divergent = false, confidence = 'ok' } = {}) => ({
     generatedAt: beijing(), businessDate: date, divergencePp: 8, kinds: ['poisson-club'],
     dataSources: { baseSource: '内置快照(20260816)', xgSource: '内置快照(20260914)', xgDataDate: '2026-09-14',
       liveCollection: { requested: 1, ok: 1, failed: 0, channelsUsed: [] } },
     matches: {
-      测试003: { matchNumStr: '测试003', kind: 'poisson-club', confidence: 'ok',
-        pModel: { h: modelH, d: 0.3, a: 0.7 - modelH }, pMkt: { h: 0.73, d: 0.17, a: 0.1 },
+      测试003: { matchNumStr: '测试003', kind: 'poisson-club', confidence,
+        pModel, pMkt: { h: 0.73, d: 0.17, a: 0.1 },
         goalLine: null, hhadGrid: null, notes: [],
         divergence: divergent ? { maxAbs: 25 } : null, divergent },
     },
   });
+  const row = (prediction) => prediction.perMatchDirections.find((x) => x.matchNumStr === '测试003');
   // 空候选：只看方向轨的模型锚交叉核对（模型反方硬否决只作用于候选，不影响方向轨）
-  // 模型方向 a（模型主胜 20% < 客胜 50%）与市场基准 h 分歧 → 状态 strong 降为 moderate，dir 仍 h
-  write('model.json', modelReport(true, 0.2));
-  const { prediction } = calc([], '--model', 'model.json');
-  const d = prediction.perMatchDirections.find((x) => x.matchNumStr === '测试003');
+  // oppose：模型最大方向 a（主胜 20% < 客胜 50%）与市场基准 h 分歧且 ★分歧 → strong 降为 moderate，dir 仍 h
+  write('model.json', modelReport({ h: 0.2, d: 0.3, a: 0.5 }, { divergent: true }));
+  const { output, prediction } = calc([], '--model', 'model.json');
+  const d = row(prediction);
   assert.equal(d.dir, 'h');
   assert.equal(d.modelAgree, false);
+  assert.equal(d.modelCheck, 'oppose');
+  assert.equal(d.modelDeltaPp, -52.8);
   assert.equal(d.state, 'moderate');
   assert.match(d.note, /模型分歧（模型方向负）/);
+  assert.match(d.note, /模型对推荐方向-52\.8pp/);
   assert.match(d.note, /★分歧，状态降一级/);
   assert.equal(d.valueState, 'no_edge');
-  // 模型同向：模型主胜 60% → 模型同向，状态维持 strong，方向仍市场基准（无候选）
-  write('model.json', modelReport(false, 0.6));
-  const ok = calc([], '--model', 'model.json');
-  const d2 = ok.prediction.perMatchDirections.find((x) => x.matchNumStr === '测试003');
-  assert.equal(d2.dir, 'h');
-  assert.equal(d2.modelAgree, true);
-  assert.equal(d2.state, 'strong');
-  assert.equal(d2.source, 'market-baseline');
-  assert.match(d2.note, /模型同向/);
+  assert.equal(d.conflict.model, true);
+  assert.equal(d.altDir, 'a');
+  assert.match(output, /｜反向指向 负/);
+  assert.match(output, /两轨一致性：.*模型看低推荐方向（★分歧）1 场（测试003）/);
+  // undermine（v1.28.1）：最大方向同为 h，但模型比市场看低 13pp（≥8pp）→ 同样降一级，不再标 ★强
+  write('model.json', modelReport({ h: 0.6, d: 0.3, a: 0.1 }));
+  const u = row(calc([], '--model', 'model.json').prediction);
+  assert.equal(u.dir, 'h');
+  assert.equal(u.modelAgree, true);
+  assert.equal(u.modelCheck, 'undermine');
+  assert.equal(u.state, 'moderate');
+  assert.match(u.note, /模型同向但看低 -12\.8pp（★分歧，状态降一级）/);
+  assert.equal(u.conflict.model, true);
+  assert.equal(u.altDir, null);
+  // agree：模型同向且只差 2pp → 维持 strong
+  write('model.json', modelReport({ h: 0.75, d: 0.18, a: 0.07 }));
+  const a = row(calc([], '--model', 'model.json').prediction);
+  assert.equal(a.modelCheck, 'agree');
+  assert.equal(a.state, 'strong');
+  assert.match(a.note, /模型同向（\+2\.2pp）/);
+  assert.equal(a.conflict.model, false);
+  // confirm：模型更看好 +12pp → 只标注不升级，状态门槛仍由市场公允决定
+  write('model.json', modelReport({ h: 0.85, d: 0.08, a: 0.07 }, { divergent: true }));
+  const c = row(calc([], '--model', 'model.json').prediction);
+  assert.equal(c.modelCheck, 'confirm');
+  assert.equal(c.state, 'strong');
+  assert.match(c.note, /模型同向且更看好 \+12\.2pp（★分歧，不升级）/);
+  assert.equal(c.conflict.model, false);
+  // 低置信锚（纯基准/映射缺失）不作交叉核对：即使模型方向相反也不降级（与「低置信不得引用」一致）
+  write('model.json', modelReport({ h: 0.2, d: 0.3, a: 0.5 }, { divergent: true, confidence: 'low' }));
+  const lowRun = calc([], '--model', 'model.json');
+  const l = row(lowRun.prediction);
+  assert.equal(l.modelCheck, 'low-confidence');
+  assert.equal(l.state, 'strong');
+  assert.match(l.note, /模型锚低置信，未作交叉核对/);
+  assert.match(lowRun.output, /测试003.*｜模型低置信（未交叉核对）｜/);
+  assert.doesNotMatch(lowRun.output, /两轨一致性：.*（测试003）/);
 });
 
 test('calibrate 方向轨评分：逐场方向 × 赛果输出命中率/Brier/分层', (context) => {
@@ -400,7 +548,7 @@ test('calibrate 方向轨评分：逐场方向 × 赛果输出命中率/Brier/�
   const output = run('calibrate', '--pred', 'pred.json', '--results', 'results.json');
   assert.match(output, /方向轨评分（逐场推荐结果 × 实际赛果，v1\.28\.0；n=3，跨 1 个业务日）：命中 2（66\.7%）/);
   assert.match(output, /按状态：★强 2\/3=66\.7%｜中 n=0｜弱 n=0/);
-  assert.match(output, /按来源：证据方向 1\/2=50\.0%｜市场基准方向 1\/1=100\.0%/);
+  assert.match(output, /按来源：证据方向（合格） 1\/2=50\.0%｜证据候选（未过线\/回退腿） n=0｜市场基准方向 1\/1=100\.0%/);
   assert.match(output, /状态没有信息量的信号/);
   // 取消场不进方向轨评分（001 取消后剩余 002/003 两场）
   write('results.json', { results: { [date]: {
