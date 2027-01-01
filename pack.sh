@@ -156,6 +156,11 @@ grep -Fq 'model_bridge.py' "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mj
 grep -Fq '研究参考/检索线索，不作 evidence' "$STAGE/verified/$SKILL_NAME/scripts/fivehundred_collect.py" \
   || fail 'fivehundred_collect.py 缺少「不作 evidence」定位声明'
 grep -Fq 'review' "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs" || fail '归档缺少临场复核命令（v1.27.0）'
+grep -Fq 'buildDirectionTrack' "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs" || fail '归档缺少逐场方向参考计算（方向轨，v1.28.0）'
+grep -Fq 'perMatchDirections' "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs" || fail '归档缺少方向轨快照字段 perMatchDirections（v1.28.0）'
+grep -Fq '方向轨评分' "$STAGE/verified/$SKILL_NAME/scripts/sporttery_2c1.mjs" || fail '归档缺少 calibrate 方向轨评分（v1.28.0）'
+grep -Fq '全场逐场推荐' "$STAGE/verified/$SKILL_NAME/SKILL.md" || fail 'SKILL.md 缺少「全场逐场推荐」报告段（v1.28.0）'
+grep -Fq '方向轨红线' "$STAGE/verified/$SKILL_NAME/SKILL.md" || fail 'SKILL.md 缺少方向轨红线（v1.28.0）'
 [ -f "$STAGE/verified/$SKILL_NAME/scripts/team_aliases.json" ] || fail '归档缺少 team_aliases.json（fd/fxdl 队名别名表）'
 [ ! -d "$STAGE/verified/$SKILL_NAME/scripts/vendor" ] || fail '归档不应包含 vendor（国际赛 ML 已移除）'
 [ ! -d "$STAGE/verified/$SKILL_NAME/scripts/model" ] || fail '归档不应包含 scripts/model 子目录（两级目录约束）'

@@ -304,6 +304,151 @@ function laneOf(fav, favMinFair, pool, goalLine, pick) {
 
 const LANE_LABEL = { fav: "〔正路〕", "anti-fav": "〔逆正路〕" };
 
+// ---------------- 逐场方向参考（方向轨，v1.28.0） ----------------
+// 方向 / 价值双轨分离（方法参照 JetQiao/football-prediction-skill 的方向状态轨）：
+//   价值轨 = 既有 A/B/C 串关候选——必须有盘外证据，缺证据弃盘，全部规则不变；
+//   方向轨 = 全场每一场都给一个推荐结果：市场公允基准方向（去水后最高概率）打底，
+//            模型锚交叉核对（同向印证；★分歧状态降一级），胜平负证据合格候选覆盖方向并标注来源。
+// 方向轨不是串关腿依据、不是单关购买指令；它的准确率由复盘 calibrate 的「方向轨评分」回答。
+const PICK_LABEL = { h: "胜", d: "平", a: "负" };
+const DIR_STATE_LABEL = { strong: "★强", moderate: "中", slight: "弱", unavailable: "无报价" };
+const VALUE_STATE_LABEL = { candidate: "证据合格", watch: "证据未过线", no_edge: "无证据" };
+
+// 方向状态双门槛（最高概率 + 领先次方向幅度，参照外部技能 strong/moderate/slight 阈值）：
+//   strong：公允 ≥50% 且领先 ≥18pp｜moderate：公允 ≥40% 且领先 ≥8pp｜slight：其余有报价场次
+function directionStateOf(fair, dir) {
+  const sorted = DIRS.map((k) => fair[k]).sort((a, b) => b - a);
+  const p = fair[dir];
+  const leadPp = (p - sorted[1]) * 100;
+  const state =
+    p >= 0.5 && leadPp >= 18 ? "strong" : p >= 0.4 && leadPp >= 8 ? "moderate" : "slight";
+  return { state, leadPp };
+}
+
+function buildDirectionTrack(matches, records, modelByNum, devigMethod) {
+  const bestByNum = new Map();
+  for (const r of records) {
+    if (!r.matchNumStr) continue;
+    const prev = bestByNum.get(r.matchNumStr);
+    // 同场多条候选记录（如重复提交被全拒）取最具代表性的一条：合格优先，其后按提交顺序
+    if (!prev || (prev.status !== "合格" && r.status === "合格"))
+      bestByNum.set(r.matchNumStr, r);
+  }
+  const downgrade = (state) =>
+    state === "strong" ? "moderate" : state === "moderate" ? "slight" : state;
+  return (matches ?? []).map((m) => {
+    const fair = poolFair(m.had, devigMethod);
+    let dir = null;
+    let pFair = null;
+    let runnerUpDir = null;
+    let runnerUpFair = null;
+    let state = "unavailable";
+    let leadPp = null;
+    const notes = [];
+    if (fair) {
+      const ranked = [...DIRS].sort((a, b) => fair[b] - fair[a]);
+      dir = ranked[0];
+      pFair = fair[dir];
+      runnerUpDir = ranked[1];
+      runnerUpFair = fair[runnerUpDir];
+      ({ state, leadPp } = directionStateOf(fair, dir));
+    }
+    // 模型锚交叉核对：方向仍以市场为底（模型大概率不比市场准）；★分歧 → 状态降一级
+    const me = modelByNum.get(m.matchNumStr);
+    let modelAgree = null;
+    let modelDir = null;
+    let divergenceMaxAbs = null;
+    if (me?.pModel) {
+      modelDir = [...DIRS].sort((a, b) => me.pModel[b] - me.pModel[a])[0];
+      divergenceMaxAbs = me.divergence?.maxAbs ?? null;
+      if (fair) {
+        modelAgree = modelDir === dir;
+        if (modelAgree) notes.push("模型同向");
+        else {
+          notes.push(`模型分歧（模型方向${PICK_LABEL[modelDir]}）`);
+          if (me.divergent) {
+            state = downgrade(state);
+            notes.push("★分歧，状态降一级");
+          }
+        }
+      } else {
+        dir = modelDir;
+        notes.push("市场无报价，方向取模型锚（低置信参考）");
+      }
+    }
+    // 价值状态 + 证据覆盖：合格候选覆盖方向（胜平负候选直接覆盖；让球候选标注不覆盖）
+    const rec = bestByNum.get(m.matchNumStr);
+    const valueState = rec ? (rec.status === "合格" ? "candidate" : "watch") : "no_edge";
+    let source = fair ? "market-baseline" : dir ? "model-anchor" : null;
+    if (rec?.status === "合格") {
+      if (rec.pool === "had" && rec.pick) {
+        dir = rec.pick;
+        source = "evidence";
+        notes.unshift(
+          `证据方向（dev ${signed((rec.dev ?? 0) * 100)}pp，已入串关评估）`
+        );
+      } else {
+        notes.unshift(
+          `证据候选为让球(${rec.goalLine ?? "?"})盘${PICK_LABEL[rec.pick] ?? "?"}方向（已入串关评估，方向轨仍按市场基准）`
+        );
+      }
+    } else if (rec) {
+      notes.unshift(`有候选未过线：${String(rec.rejectReason ?? "").slice(0, 48)}`);
+    }
+    if (m.screen?.skip) notes.push(`⛔${m.screen.skipReason}（剪枝未检索）`);
+    const r4 = (x) => (x == null ? null : Number(x.toFixed(4)));
+    return {
+      matchNumStr: m.matchNumStr ?? null,
+      league: m.league ?? null,
+      home: m.home ?? null,
+      away: m.away ?? null,
+      matchDate: m.matchDate ?? null,
+      matchTime: m.matchTime ?? null,
+      dir,
+      source,
+      pFair: r4(pFair),
+      runnerUpDir,
+      runnerUpFair: r4(runnerUpFair),
+      leadPp: leadPp == null ? null : Number(leadPp.toFixed(1)),
+      state,
+      valueState,
+      modelAgree,
+      modelDir,
+      divergenceMaxAbs: divergenceMaxAbs == null ? null : Number(Number(divergenceMaxAbs).toFixed(1)),
+      divergent: !!me?.divergent,
+      note: notes.length ? notes.join("；") : null,
+    };
+  });
+}
+
+function printDirectionTrack(dirTrack) {
+  const counts = { strong: 0, moderate: 0, slight: 0, unavailable: 0 };
+  const values = { candidate: 0, watch: 0, no_edge: 0 };
+  for (const d of dirTrack) {
+    counts[d.state] = (counts[d.state] ?? 0) + 1;
+    if (d.valueState) values[d.valueState] = (values[d.valueState] ?? 0) + 1;
+    const head = `${d.matchNumStr} ${d.home} vs ${d.away}（${d.league ?? "?"}）`;
+    if (!d.dir)
+      console.log(`· ${head} → 无推荐结果｜状态：无报价（该玩法三方向价格不全）`);
+    else {
+      const srcTag =
+        d.source === "evidence" ? "〔证据方向〕" : d.source === "model-anchor" ? "〔模型锚〕" : "";
+      const fairTxt =
+        d.pFair == null
+          ? ""
+          : `｜公允 ${pct(d.pFair, 0)}（次方向 ${PICK_LABEL[d.runnerUpDir]} ${pct(d.runnerUpFair, 0)}，领先 ${signed(d.leadPp)}pp）`;
+      const modelTxt =
+        d.modelAgree == null ? "" : d.modelAgree ? "｜模型同向" : `｜模型分歧（模型方向${PICK_LABEL[d.modelDir]}）`;
+      console.log(
+        `→ ${head} 推荐：${PICK_LABEL[d.dir]}${srcTag}｜状态：${DIR_STATE_LABEL[d.state]}${fairTxt}${modelTxt}｜价值：${VALUE_STATE_LABEL[d.valueState]}${d.note ? `｜${d.note}` : ""}`
+      );
+    }
+  }
+  console.log(
+    `方向轨汇总：${DIR_STATE_LABEL.strong} ${counts.strong} / ${DIR_STATE_LABEL.moderate} ${counts.moderate} / ${DIR_STATE_LABEL.slight} ${counts.slight} / ${DIR_STATE_LABEL.unavailable} ${counts.unavailable}｜价值：${VALUE_STATE_LABEL.candidate} ${values.candidate}、${VALUE_STATE_LABEL.watch} ${values.watch}、${VALUE_STATE_LABEL.no_edge} ${values.no_edge}——方向轨不构成串关腿依据或单关购买指令，准确率由复盘 calibrate 方向轨评分回答`
+  );
+}
+
 function recommendationMode() {
   const mode = hasFlag("--mode") ? arg("--mode") : "daily-required";
   if (!["daily-required", "strict"].includes(mode)) die("--mode 只支持 daily-required 或 strict");
@@ -2412,6 +2557,12 @@ async function runCalc() {
     }
   }
   if (!star && !daily) console.log("今日弃盘：" + (review?.reason ?? (dailyRequired ? "缺少可复核的跨联赛证据组合" : "严格模式无星标")));
+  // 逐场方向参考（方向轨 v1.28.0）：全场每场一个推荐结果——价值轨（A/B/C 串关）之外的另一轨
+  const dirTrack = buildDirectionTrack(data.matches, records, modelByNum, devigMethod);
+  console.log(
+    "\n== 逐场方向参考（方向轨：全场每场一个推荐结果；市场公允基准打底 + 模型锚交叉核对 + 证据合格候选覆盖。不构成串关腿依据或单关购买指令） =="
+  );
+  printDirectionTrack(dirTrack);
   if (!hasFlag("--no-save")) {
     // 快照按运行累积：本次未再提交的旧候选标记 dropped 保留，复盘校准用全量而非幸存者
     const keyOf = (c) => `${c.matchNumStr}|${c.pool}|${c.pick}`;
@@ -2474,6 +2625,7 @@ async function runCalc() {
           rejectedEvidenceDates: rejectedEvDates,
           candidates: [...records, ...carried],
           daily,
+          perMatchDirections: dirTrack,
           fallback: null,
           combos: combos.map((c) => ({
             legs: c.legsSel.map((l) => l.match.matchNumStr),
@@ -2845,6 +2997,56 @@ function runCalibrate() {
     }
   }
   reportDaily([...dailyRows.values()]);
+  // 方向轨评分（v1.28.0）：快照里逐场方向参考（全场每场一个推荐结果）× 实际赛果。
+  // 方向轨由市场公允基准方向打底，其 Brier 本身就是市场基准线；有信息量的是：
+  // 状态分层命中率（strong 应显著高于 slight，否则双门槛没有区分度）与证据方向 vs 市场基准对照。
+  // 放在候选样本早退守卫之前——弃盘日同样有逐场方向，方向轨评分照常输出
+  const dirSamples = [];
+  for (const { doc } of snapshots.values()) {
+    const dayResults = resultsDoc.results?.[doc.businessDate];
+    if (!dayResults || !Array.isArray(doc.perMatchDirections)) continue;
+    for (const d of doc.perMatchDirections) {
+      if (!d?.dir) continue;
+      const r = dayResults[d.matchNumStr];
+      if (!r?.score || r.cancelled) continue;
+      const actual = outcomeOf(r.score, "had", 0);
+      if (!actual) continue;
+      dirSamples.push({
+        businessDate: doc.businessDate,
+        state: d.state ?? "slight",
+        source: d.source ?? "market-baseline",
+        p: Number.isFinite(d.pFair) ? d.pFair : 1 / 3,
+        hit: actual === d.dir ? 1 : 0,
+      });
+    }
+  }
+  if (dirSamples.length) {
+    const dsum = (list, f) => list.reduce((a, s) => a + f(s), 0);
+    const dates = new Set(dirSamples.map((s) => s.businessDate));
+    const hits = dsum(dirSamples, (s) => s.hit);
+    const brier = dsum(dirSamples, (s) => (s.p - s.hit) ** 2) / dirSamples.length;
+    console.log(
+      `\n方向轨评分（逐场推荐结果 × 实际赛果，v1.28.0；n=${dirSamples.length}，跨 ${dates.size} 个业务日）：命中 ${hits}（${pct(hits / dirSamples.length, 1)}）｜Brier(方向p)=${brier.toFixed(4)}`
+    );
+    const grp = (label, list) =>
+      list.length
+        ? `${label} ${dsum(list, (s) => s.hit)}/${list.length}=${pct(dsum(list, (s) => s.hit) / list.length, 1)}`
+        : `${label} n=0`;
+    console.log(
+      `  按状态：${grp("★强", dirSamples.filter((s) => s.state === "strong"))}｜${grp("中", dirSamples.filter((s) => s.state === "moderate"))}｜${grp("弱", dirSamples.filter((s) => s.state === "slight"))}`
+    );
+    const evList = dirSamples.filter((s) => s.source === "evidence");
+    const mkList = dirSamples.filter((s) => s.source === "market-baseline");
+    console.log(
+      `  按来源：${grp("证据方向", evList)}｜${grp("市场基准方向", mkList)}` +
+        (evList.length && mkList.length
+          ? "——证据方向命中率长期不高于市场基准方向 = 方向轨的证据覆盖没有增益，报告只保留市场基准方向"
+          : "")
+    );
+    console.log(
+      "  状态没有信息量的信号：★强命中率长期不高于弱——收紧双门槛（50%/18pp、40%/8pp）或报告只按公允排序；样本不足 50 场只看方向不调参。"
+    );
+  }
   if (!samples.length) {
     console.log(
       "没有可校准的样本：赛果文件需包含对应业务日与场次编号的比分（score: \"主-客\"）。可先跑 results 子命令抓官方赛果。"
